@@ -1,0 +1,351 @@
+import { useEffect, useRef, useState } from 'react'
+
+export const themes = {
+  Orbit: ['#08151c', '#5af0ce', 'Teal on midnight'],
+  Pulse: ['#120e20', '#c79aff', 'Violet performance'],
+  Daylight: ['#edf3fb', '#115fbe', 'Cool porcelain'],
+  Ember: ['#110b08', '#ffa75d', 'Warm amber'],
+  'AMOLED Black': ['#000000', '#f3f5f9', 'Pure black'],
+} as const
+export type Theme = keyof typeof themes
+export const profiles = ['Overview', 'Gaming', 'Developer', 'Focus', 'Standby'] as const
+export type Profile = (typeof profiles)[number]
+export const measures = [
+  'cpu',
+  'ram',
+  'gpu',
+  'disk',
+  'gpuTemp',
+  'cpuTemp',
+  'fps',
+  'down',
+  'up',
+] as const
+export type Metric = (typeof measures)[number]
+export const labels: Record<Metric, string> = {
+  cpu: 'CPU',
+  gpu: 'GPU',
+  ram: 'Memory',
+  disk: 'Storage',
+  cpuTemp: 'CPU temp',
+  gpuTemp: 'GPU temp',
+  fps: 'FPS',
+  down: 'Download',
+  up: 'Upload',
+}
+export type Layout = { id: Metric; wide: boolean }[]
+export const defaultLayout = (p: Profile): Layout =>
+  (p === 'Gaming' ? ['gpu', 'gpuTemp', 'cpu', 'fps'] : ['cpu', 'ram', 'gpu', 'disk']).map((id) => ({
+    id: id as Metric,
+    wide: false,
+  }))
+export type Macro = {
+  name: string
+  steps: { key: string; value: string | boolean | number | null }[]
+  profile: Profile
+}
+export type Task = { id: number; text: string; due: string; done: boolean; notified?: boolean }
+export type Place = { name: string; region: string; lat: number; lon: number }
+export type Settings = {
+  showWeather: boolean
+  place: Place | null
+  fahrenheit: boolean
+  theme: Theme
+  night: Theme
+  automatic: boolean
+  from: string
+  to: string
+  accent: string
+  wallpaper: string
+  profile: Profile
+  layouts: Record<string, Layout>
+  hour24: boolean
+  awake: boolean
+  idle: number
+  shift: boolean
+  refresh: number
+  alert: number
+  macros: Macro[]
+  hosts: { name: string; url: string }[]
+  tasks: Task[]
+  focus: number
+  end: number
+  left: number
+  shortcuts: string[] | null
+}
+export const defaults: Settings = {
+  showWeather: true,
+  place: null,
+  fahrenheit: false,
+  theme: 'Orbit',
+  night: 'Ember',
+  automatic: false,
+  from: '21:00',
+  to: '07:00',
+  accent: '',
+  wallpaper: '',
+  profile: 'Overview',
+  layouts: {},
+  hour24: false,
+  awake: false,
+  idle: 0,
+  shift: true,
+  refresh: 2,
+  alert: 85,
+  macros: [],
+  hosts: [],
+  tasks: [],
+  focus: 25,
+  end: 0,
+  left: 1500,
+  shortcuts: null,
+}
+export type Info = {
+  version?: string
+  weatherPlace?: Place | null
+  device: { id: string; name: string; grants: string[]; expires?: number }
+  apps: string[]
+  outputs: Record<string, string>
+  home: string[]
+  obs: boolean
+  wake: string[]
+  mqtt: string[]
+}
+export type Point = Partial<Record<Metric, number | null>> & { time: number }
+export type Sound = { volume?: number; muted?: boolean; mic?: boolean | null; output?: string }
+export type Links = {
+  services: Record<string, { ms: number; code: number } | null>
+  home: Record<string, string | null>
+  sensors: Record<string, { value: string; stamp: number }>
+  github?: { name: string; issues: number; stars: number; events: string[] } | null
+  obs?: { recording: boolean; streaming: boolean } | null
+  weather?: {
+    now: number
+    days: { time: string[]; temperature_2m_max: number[]; temperature_2m_min: number[] }
+  } | null
+}
+export type Data = Point & {
+  host: string
+  uptime: number
+  cores: number[]
+  cpuClock?: number
+  gpuClock?: number
+  gpuName?: string
+  ramTotal: number
+  ramFree: number
+  vram?: number
+  vramTotal?: number
+  gpuFan?: number
+  ping?: number
+  read: number
+  write: number
+  drives: { name: string; total: number; used: number; load: number }[]
+  processes: { name: string; cpu: number; ram: number }[]
+  fans?: { name: string; rpm: number }[]
+  audio: Sound
+  media?: {
+    title: string
+    artist: string
+    art?: string
+    playing: boolean
+    duration: number
+    position: number
+  } | null
+  history?: Point[]
+  links?: Links
+}
+export const API = '/api/v1'
+export class HttpError extends Error {
+  constructor(
+    msg: string,
+    public status: number,
+  ) {
+    super(msg)
+  }
+}
+export async function request<T = unknown>(path: string, body?: unknown, file?: File): Promise<T> {
+  const ctl = new AbortController(),
+    t = window.setTimeout(() => ctl.abort(), file ? 90000 : 10000)
+  try {
+    const r = await fetch(API + path, {
+      method: body === undefined && !file ? 'GET' : 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: file
+        ? { 'X-Halo': 'dock', 'X-Name': encodeURIComponent(file.name) }
+        : { 'X-Halo': 'dock', 'Content-Type': 'application/json' },
+      body: file || JSON.stringify(body),
+      signal: ctl.signal,
+    })
+    if (!r.ok) {
+      const detail = (await r.json().catch(() => ({}))).detail
+      throw new HttpError(
+        typeof detail === 'string' ? detail : 'Request failed (' + r.status + ')',
+        r.status,
+      )
+    }
+    return path === '/capture' ? ((await r.blob()) as T) : await r.json()
+  } catch (e) {
+    if (e instanceof HttpError) throw e
+    throw new Error('PC did not respond. Check the agent and Wi-Fi.')
+  } finally {
+    clearTimeout(t)
+  }
+}
+export const message = (e: unknown) => (e instanceof Error ? e.message : 'Request failed')
+export function useSettings() {
+  const [s, set] = useState<Settings>(() => {
+    try {
+      return { ...defaults, ...JSON.parse(localStorage.getItem('halo-settings') || '{}') }
+    } catch {
+      return defaults
+    }
+  })
+  const [warning, warn] = useState('')
+  useEffect(() => {
+    try {
+      localStorage.setItem('halo-settings', JSON.stringify(s))
+      warn('')
+    } catch {
+      warn('Storage full. Remove the wallpaper to save settings.')
+    }
+  }, [s])
+  return { s, update: (v: Partial<Settings>) => set((old) => ({ ...old, ...v })), warning }
+}
+export function useLive(interval: number) {
+  const [info, setInfo] = useState<Info | null>(null),
+    [data, setData] = useState<Data | null>(null)
+  const [status, setStatus] = useState<'connecting' | 'pair' | 'offline' | 'live'>('connecting')
+  const [history, setHistory] = useState<Point[]>([])
+  const [version, restart] = useState(0)
+  const delay = useRef(interval)
+  delay.current = interval
+  const fresh = useRef(0)
+  useEffect(() => {
+    let ws: WebSocket | undefined,
+      disposed = false,
+      timeout = 0,
+      watchdog = 0,
+      retries = 0,
+      rendered = 0,
+      opening = false
+    function retry() {
+      if (disposed) return
+      clearTimeout(timeout)
+      clearInterval(watchdog)
+      fresh.current = 0
+      setStatus('offline')
+      timeout = window.setTimeout(connect, Math.min(12000, 1000 * 2 ** retries++))
+    }
+    async function connect() {
+      if (disposed || document.hidden || opening || ws) return
+      clearTimeout(timeout)
+      opening = true
+      try {
+        const result = await request<Info>('/status')
+        if (disposed || document.hidden) return
+        setInfo(result)
+        const channel = new WebSocket(
+          (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + API + '/live',
+        )
+        ws = channel
+        rendered = 0
+        let received = Date.now()
+        watchdog = window.setInterval(() => {
+          if (channel === ws && Date.now() - received > 6000) {
+            ws = undefined
+            channel.close()
+            retry()
+          }
+        }, 500)
+        channel.onmessage = (event) => {
+          if (disposed || channel !== ws) return
+          const d: Data = JSON.parse(event.data)
+          received = Date.now()
+          fresh.current = received
+          retries = 0
+          setStatus('live')
+          setHistory(
+            (old) =>
+              d.history ||
+              [
+                ...old,
+                { time: d.time, ...Object.fromEntries(measures.map((k) => [k, d[k]])) },
+              ].slice(-180),
+          )
+          if (received - rendered >= delay.current * 1000 - 250) {
+            rendered = received
+            setData(d)
+          }
+        }
+        channel.onclose = () => {
+          if (channel === ws) {
+            ws = undefined
+            retry()
+          }
+        }
+      } catch (e) {
+        if (disposed) return
+        if (e instanceof HttpError && e.status === 401) {
+          setInfo(null)
+          setData(null)
+          setHistory([])
+          setStatus('pair')
+        } else retry()
+      } finally {
+        opening = false
+      }
+    }
+    const pause = () => {
+      clearTimeout(timeout)
+      clearInterval(watchdog)
+      fresh.current = 0
+      ws?.close()
+      ws = undefined
+      setStatus((old) => (old === 'pair' ? 'pair' : 'offline'))
+    }
+    const visible = () => (document.hidden ? pause() : connect())
+    const offline = () => {
+      pause()
+      timeout = window.setTimeout(connect, 2000)
+    }
+    window.addEventListener('online', connect)
+    window.addEventListener('offline', offline)
+    window.addEventListener('pagehide', pause)
+    window.addEventListener('pageshow', connect)
+    document.addEventListener('visibilitychange', visible)
+    connect()
+    return () => {
+      disposed = true
+      clearTimeout(timeout)
+      clearInterval(watchdog)
+      fresh.current = 0
+      ws?.close()
+      window.removeEventListener('online', connect)
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('pagehide', pause)
+      window.removeEventListener('pageshow', connect)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [version])
+  return {
+    info,
+    data,
+    history,
+    status,
+    fresh,
+    refresh: () => {
+      fresh.current = 0
+      setStatus('connecting')
+      restart((n) => n + 1)
+    },
+    updateAudio: (audio: Sound) => setData((old) => old && { ...old, audio }),
+  }
+}
+export const fmt = (n?: number | null, digits = 0) =>
+  n == null ? '—' : Number(n.toFixed(digits)).toString()
+export const minutes = (v: number) =>
+  Math.floor(v / 60) + ':' + String(Math.floor(v % 60)).padStart(2, '0')
+export const timeOf = (dt: Date) =>
+  String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0')
+export type Save = (v: Partial<Settings>) => void

@@ -1,0 +1,17 @@
+{
+  "name": "",
+  "apps": {},
+  "services": {},
+  "github": "",
+  "github_token": "",
+  "weather": null,
+  "weather_name": "",
+  "weather_region": "",
+  "ping_host": "",
+  "hardware_url": "",
+  "fps_file": "",
+  "wake": {},
+  "obs": null,
+  "home_assistant": null,
+  "mqtt": null
+}

@@ -1,0 +1,671 @@
+import { useEffect, useState } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Trash2,
+  Wifi,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
+import {
+  defaultLayout,
+  labels,
+  measures,
+  request,
+  themes,
+  type Theme,
+  type Metric,
+  type Task,
+} from './model'
+import { Box, FocusTimer, Health, useDock } from './ui'
+import { WeatherCard } from './weather'
+
+function Network() {
+  const [ssid, network] = useState(''),
+    [pass, password] = useState(''),
+    [show, set] = useState(false)
+  const escape = (str: string) => str.replace(/[;,:\\"]/g, (c) => '\\' + c)
+  return (
+    <div className="stack">
+      <label>
+        Network name
+        <input
+          value={ssid}
+          onChange={(e) => {
+            network(e.target.value)
+            set(false)
+          }}
+          autoComplete="off"
+        />
+      </label>
+      <label>
+        Wi-Fi password
+        <input
+          type="password"
+          value={pass}
+          onChange={(e) => {
+            password(e.target.value)
+            set(false)
+          }}
+          autoComplete="off"
+        />
+      </label>
+      <button disabled={!ssid} onClick={() => set(!show)}>
+        <Wifi />
+        {show ? 'Hide code' : 'Show Wi-Fi QR'}
+      </button>
+      {show && (
+        <div className="wifi">
+          <QRCodeSVG
+            marginSize={4}
+            size={196}
+            value={
+              'WIFI:T:' +
+              (pass ? 'WPA' : 'nopass') +
+              ';S:' +
+              escape(ssid) +
+              ';P:' +
+              escape(pass) +
+              ';;'
+            }
+          />
+        </div>
+      )}
+      <small>
+        Anyone scanning the code can join. These fields stay on this screen and clear when you close
+        it.
+      </small>
+    </div>
+  )
+}
+export function Workspace() {
+  const { s, update, now, data, info, can, run, ask } = useDock()
+  const [item, text] = useState(''),
+    [due, date] = useState('')
+  const [month, setMonth] = useState(new Date(now.getFullYear(), now.getMonth(), 1))
+  const [day, setDay] = useState('')
+  const y = month.getFullYear(),
+    m = month.getMonth()
+  const allDays = Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, i) => i + 1)
+  const key = (n: number) =>
+    [y, String(m + 1).padStart(2, '0'), String(n).padStart(2, '0')].join('-')
+  const reminder = (t: Task) =>
+    t.due
+      ? new Date(t.due).toLocaleString([], {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        })
+      : ''
+  return (
+    <div className="columns">
+      <Box
+        title="Focus timer"
+        extra={
+          <select
+            aria-label="Timer duration"
+            value={s.focus}
+            onChange={(e) => update({ focus: +e.target.value, left: +e.target.value * 60, end: 0 })}
+          >
+            {[5, 15, 25, 45, 60].map((t) => (
+              <option key={t} value={t}>
+                {t} min
+              </option>
+            ))}
+          </select>
+        }
+      >
+        <FocusTimer />
+      </Box>
+      <Box title="Tasks & reminders">
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!item.trim()) return
+            update({ tasks: [...s.tasks, { id: Date.now(), text: item.trim(), due, done: false }] })
+            text('')
+            date('')
+            setDay('')
+          }}
+        >
+          <input
+            placeholder="Add a task"
+            aria-label="Task"
+            maxLength={120}
+            value={item}
+            onChange={(e) => text(e.target.value)}
+          />
+          <label>
+            Remind me while H.A.L.O. is open
+            <input type="datetime-local" value={due} onChange={(e) => date(e.target.value)} />
+          </label>
+          <button disabled={!item.trim()} type="submit">
+            <Plus />
+            Add task
+          </button>
+        </form>
+        {day && <button onClick={() => setDay('')}>{day} · Show all</button>}
+        {s.tasks
+          .filter((t) => !day || t.due.startsWith(day))
+          .map((t) => (
+            <div key={t.id} className="row spread">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={t.done}
+                  onChange={() =>
+                    update({ tasks: s.tasks.map((v) => (v === t ? { ...v, done: !v.done } : v)) })
+                  }
+                />
+                <span className={t.done ? 'done' : ''}>
+                  {t.text}
+                  <small>{reminder(t)}</small>
+                </span>
+              </label>
+              <button
+                className="icon"
+                aria-label="Remove task"
+                onClick={() => update({ tasks: s.tasks.filter((v) => v !== t) })}
+              >
+                <Trash2 />
+              </button>
+            </div>
+          ))}
+      </Box>
+      <Box
+        title={month.toLocaleDateString('en', { month: 'long', year: 'numeric' })}
+        extra={
+          <div className="row">
+            <button
+              className="icon"
+              aria-label="Previous month"
+              onClick={() => setMonth(new Date(y, m - 1, 1))}
+            >
+              <ChevronLeft />
+            </button>
+            <button
+              className="icon"
+              aria-label="Next month"
+              onClick={() => setMonth(new Date(y, m + 1, 1))}
+            >
+              <ChevronRight />
+            </button>
+          </div>
+        }
+      >
+        <div className="calendar">
+          {'SMTWTFS'.split('').map((v, i) => (
+            <small key={i}>{v}</small>
+          ))}
+          {allDays.map((n) => (
+            <button
+              key={n}
+              style={n === 1 ? { gridColumnStart: month.getDay() + 1 } : {}}
+              aria-pressed={day === key(n)}
+              className={
+                (s.tasks.some((t) => !t.done && t.due.startsWith(key(n))) ? 'marked ' : '') +
+                (new Date(y, m, n).toDateString() === now.toDateString() ? 'today' : '')
+              }
+              onClick={() => {
+                setDay(key(n))
+                date(key(n) + 'T09:00')
+              }}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+        {day && <small>{day} selected for tasks</small>}
+      </Box>
+      <Box title="Weather">
+        <WeatherCard />
+      </Box>
+      <Box title="Developer">
+        <Health />
+      </Box>
+      <Box title="Smart devices">
+        {Object.entries(data?.links?.home || {}).map(([n, v]) => (
+          <div key={n} className="line">
+            {n} · {v ?? 'Unavailable'}
+            {info.home.includes(n) && (
+              <button
+                disabled={!can('integrations') || v == null}
+                onClick={() => ask('Toggle ' + n, () => run('home', n))}
+              >
+                Toggle
+              </button>
+            )}
+          </div>
+        ))}
+        {Object.entries(data?.links?.sensors || {}).map(([n, v]) => (
+          <div key={n} className="line">
+            {n}
+            <b>
+              {v.value} · {Math.max(0, Math.round((Date.now() - v.stamp) / 1000))}s ago
+            </b>
+          </div>
+        ))}
+        {info.mqtt.map((n) => (
+          <button
+            key={n}
+            disabled={!can('integrations')}
+            onClick={() => ask(n, () => run('mqtt', n))}
+          >
+            {n}
+          </button>
+        ))}
+        {!info.mqtt.length &&
+          !Object.keys(data?.links?.home || {}).length &&
+          !Object.keys(data?.links?.sensors || {}).length && (
+            <p>Connect an ESP32 over MQTT or add Home Assistant entities on the PC.</p>
+          )}
+      </Box>
+    </div>
+  )
+}
+
+type Probe = { secure: boolean; sampleAgeMs: number | null; version: string }
+
+function Connection() {
+  const { live, info, data, reconnect, land } = useDock()
+  const [sample, setSample] = useState<(Probe & { delay: number }) | null>(null)
+  const [loading, check] = useState(false)
+  const [error, warn] = useState(false)
+  const [retry, retest] = useState(0)
+  useEffect(() => {
+    let active = true
+    setSample(null)
+    warn(false)
+    if (!live) return
+    check(true)
+    const start = performance.now()
+    request<Probe>('/connection')
+      .then(
+        (r) => {
+          if (active) setSample({ ...r, delay: Math.round(performance.now() - start) })
+        },
+        () => {
+          if (active) warn(true)
+        },
+      )
+      .finally(() => {
+        if (active) check(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [live, retry])
+  const expiry = info.device.expires
+  const version = sample?.version || info.version
+  const healthy = sample && sample.sampleAgeMs !== null && sample.sampleAgeMs < 6000
+  return (
+    <section className="connection" aria-label="Connection details">
+      <div className="line">
+        <h3>{data?.host || 'PC'}</h3>
+        <span className={'row ' + (live ? 'ok' : 'warn')}>
+          <i className={live ? 'dot' : 'dot off'} />
+          {live ? 'Live' : 'Offline'}
+        </span>
+      </div>
+      <small>
+        {location.host}
+        {version && ' · H.A.L.O. ' + version}
+      </small>
+      <div className="connectionStats">
+        <div>
+          <small>PC response</small>
+          <b>{live && sample ? sample.delay + ' ms' : '—'}</b>
+        </div>
+        <div>
+          <small>Data at test</small>
+          <b>{live && sample ? (healthy ? 'Fresh' : 'Waiting') : '—'}</b>
+        </div>
+      </div>
+      <div className="line">
+        <span className="row">
+          <Radio />
+          Display
+        </span>
+        <small>
+          {land ? 'Landscape' : 'Portrait'} · {window.innerWidth} × {window.innerHeight}
+        </small>
+      </div>
+      <div className="line">
+        <span className="row">
+          <ShieldCheck />
+          {location.protocol === 'https:' ? 'HTTPS' : 'Local'}
+        </span>
+        {expiry && (
+          <small>
+            Paired until{' '}
+            {new Date(expiry).toLocaleDateString('en-GB', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            })}
+          </small>
+        )}
+      </div>
+      {!live && (
+        <small role="status">
+          Check the Windows app for the matching address. If it changed, open the new QR and pair
+          there.
+        </small>
+      )}
+      {live && error && (
+        <small role="status">Couldn’t test the connection. Try again shortly.</small>
+      )}
+      <button
+        disabled={live && loading}
+        onClick={() => (live ? retest((n) => n + 1) : reconnect())}
+      >
+        <RefreshCw />
+        {!live ? 'Reconnect now' : loading ? 'Checking…' : 'Check connection'}
+      </button>
+    </section>
+  )
+}
+
+export function Devices() {
+  const { s, update, info, notice, ask } = useDock()
+  const [name, setName] = useState(''),
+    [url, setUrl] = useState('')
+  function add() {
+    try {
+      const u = new URL(url)
+      if (u.protocol !== 'https:' || u.username || u.password || !name.trim()) throw Error()
+      update({ hosts: [...s.hosts, { name: name.trim(), url: u.origin }] })
+      setUrl('')
+      setName('')
+    } catch {
+      notice('Enter a PC name and an HTTPS address')
+    }
+  }
+  return (
+    <div className="stack">
+      <Connection />
+      <h3>{info.device.name}</h3>
+      <p>Monitoring{info.device.grants.map((k) => ' · ' + k).join('')}</p>
+      <h3>Other PCs</h3>
+      <small>
+        Pair each PC separately. Open the saved link to switch to another PC on the LAN or private
+        VPN.
+      </small>
+      {s.hosts.map((h, i) => (
+        <div className="line" key={i}>
+          <a className="link" href={h.url}>
+            {h.name}
+          </a>
+          <button
+            aria-label="Remove PC shortcut"
+            className="icon"
+            onClick={() => update({ hosts: s.hosts.filter((_, j) => i !== j) })}
+          >
+            <Trash2 />
+          </button>
+        </div>
+      ))}
+      <input
+        placeholder="PC name"
+        aria-label="PC name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <input
+        type="url"
+        aria-label="PC address"
+        placeholder="https://192.168.1.20:8765"
+        value={url}
+        onChange={(e) => setUrl(e.target.value)}
+      />
+      <button onClick={add}>Save PC link</button>
+      <button
+        className="danger"
+        onClick={() =>
+          ask('Unpair this device', async () => {
+            try {
+              await request('/forget', {})
+              location.reload()
+            } catch {
+              notice('Reconnect to unpair, or revoke on the PC')
+            }
+          })
+        }
+      >
+        Unpair this device
+      </button>
+    </div>
+  )
+}
+
+export function LayoutEditor() {
+  const { s, layout, layoutKey, update, land } = useDock()
+  const save = (v: typeof layout) => update({ layouts: { ...s.layouts, [layoutKey]: v } })
+  function move(i: number, j: number) {
+    const next = [...layout]
+    ;[next[i], next[j]] = [next[j], next[i]]
+    save(next)
+  }
+  const used = layout.reduce((n, v) => n + (v.wide ? 2 : 1), 0)
+  return (
+    <div className="stack">
+      <p>
+        {s.profile} · {land ? 'Landscape' : 'Portrait'} · {used}/4 spaces
+      </p>
+      {layout.map(({ id, wide }, i) => (
+        <div key={id} className="editor">
+          <span>{labels[id]}</span>
+          <button aria-label="Move up" disabled={!i} onClick={() => move(i, i - 1)}>
+            <ArrowUp />
+          </button>
+          <button
+            aria-label="Move down"
+            disabled={i === layout.length - 1}
+            onClick={() => move(i, i + 1)}
+          >
+            <ArrowDown />
+          </button>
+          <button
+            aria-label="Resize"
+            disabled={!wide && used === 4}
+            onClick={() => save(layout.map((t) => (t.id === id ? { id, wide: !wide } : t)))}
+          >
+            {wide ? <Minimize2 /> : <Maximize2 />}
+          </button>
+          <button
+            aria-label="Hide"
+            disabled={layout.length === 1}
+            onClick={() => save(layout.filter((v) => v.id !== id))}
+          >
+            <Trash2 />
+          </button>
+        </div>
+      ))}
+      <label>
+        Add a widget
+        <select
+          value=""
+          disabled={used === 4}
+          onChange={(e) => save([...layout, { id: e.target.value as Metric, wide: false }])}
+        >
+          <option value="" disabled>
+            {used === 4 ? 'Hide a widget to free space' : 'Choose a widget'}
+          </option>
+          {measures
+            .filter((n) => !layout.some((item) => item.id === n))
+            .map((n) => (
+              <option value={n} key={n}>
+                {labels[n]}
+              </option>
+            ))}
+        </select>
+      </label>
+      <button onClick={() => save(defaultLayout(s.profile))}>Reset this layout</button>
+    </div>
+  )
+}
+export function Options({ wake }: { wake: string }) {
+  const { s, update, open, notice, land } = useDock()
+  const upload = (file?: File) => {
+    if (!file) return
+    const src = URL.createObjectURL(file),
+      img = new Image()
+    img.onload = () => {
+      const scale = Math.min(1, 1366 / Math.max(img.width, img.height)),
+        canvas = document.createElement('canvas')
+      canvas.width = img.width * scale
+      canvas.height = img.height * scale
+      canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+      update({ wallpaper: canvas.toDataURL('image/jpeg', 0.75) })
+      URL.revokeObjectURL(src)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(src)
+      notice('Could not open that image')
+    }
+    img.src = src
+  }
+  const toggle = (k: 'hour24' | 'awake' | 'shift' | 'automatic' | 'showWeather', label: string) => (
+    <label className="check">
+      <input type="checkbox" checked={s[k]} onChange={() => update({ [k]: !s[k] })} />
+      {label}
+    </label>
+  )
+  return (
+    <div className="columns">
+      <Box title="Appearance">
+        {(Object.keys(themes) as Theme[]).map((t) => (
+          <button
+            className="option"
+            key={t}
+            onClick={() => update({ theme: t, accent: '', automatic: false })}
+          >
+            <i className="swatch" style={{ background: themes[t][0], color: themes[t][1] }} />
+            <span>
+              {t}
+              <small>{themes[t][2]}</small>
+            </span>
+            {s.theme === t && <Check />}
+          </button>
+        ))}
+        <label className="line">
+          Custom accent
+          <input
+            type="color"
+            value={s.accent || themes[s.theme][1]}
+            onChange={(e) => update({ accent: e.target.value })}
+          />
+        </label>
+        {s.accent && <button onClick={() => update({ accent: '' })}>Use theme accent</button>}
+        <label>
+          Wallpaper
+          <input type="file" accept="image/*" onChange={(e) => upload(e.target.files?.[0])} />
+        </label>
+        {s.wallpaper && <button onClick={() => update({ wallpaper: '' })}>Clear wallpaper</button>}
+      </Box>
+      <Box title="Display">
+        {toggle('automatic', 'Schedule a night theme')}
+        {s.automatic && (
+          <>
+            <label>
+              Night theme
+              <select value={s.night} onChange={(e) => update({ night: e.target.value as Theme })}>
+                {Object.keys(themes).map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+            <div className="grid2">
+              <label>
+                From
+                <input
+                  type="time"
+                  value={s.from}
+                  onChange={(e) => update({ from: e.target.value })}
+                />
+              </label>
+              <label>
+                Until
+                <input type="time" value={s.to} onChange={(e) => update({ to: e.target.value })} />
+              </label>
+            </div>
+          </>
+        )}
+        {toggle('hour24', '24-hour clock')}
+        {toggle('awake', 'Keep screen awake')}
+        {s.awake && <small>{wake}</small>}
+        {toggle('shift', 'Shift standby clock slightly')}
+        <label>
+          Enter standby after
+          <select value={s.idle} onChange={(e) => update({ idle: +e.target.value })}>
+            {[0, 1, 5, 10, 30].map((n) => (
+              <option key={n} value={n}>
+                {n ? n + ' minutes' : 'Never'}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          onClick={() => {
+            if (document.fullscreenElement) document.exitFullscreen()
+            else if (document.fullscreenEnabled)
+              document.documentElement
+                .requestFullscreen()
+                .catch(() => notice('Open from the Home Screen for full screen'))
+            else notice('Add H.A.L.O. to the Home Screen for full screen')
+          }}
+        >
+          Toggle full screen
+        </button>
+      </Box>
+      <Box title="Dashboard">
+        <WeatherCard />
+        {toggle('showWeather', 'Weather on dock and standby')}
+        <button onClick={() => open('Profiles')}>{s.profile} profile</button>
+        {['Overview', 'Gaming'].includes(s.profile) ? (
+          <button onClick={() => open('Layout')}>
+            Edit {land ? 'landscape' : 'portrait'} widgets
+          </button>
+        ) : (
+          <small>Choose Overview or Gaming to edit performance widgets.</small>
+        )}
+        <label>
+          Display updates
+          <select value={s.refresh} onChange={(e) => update({ refresh: +e.target.value })}>
+            {[2, 4, 6, 10].map((n) => (
+              <option key={n} value={n}>
+                {n} seconds
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          CPU and GPU alert · {s.alert} °C
+          <input
+            type="range"
+            min="50"
+            max="105"
+            value={s.alert}
+            onChange={(e) => update({ alert: +e.target.value })}
+          />
+        </label>
+      </Box>
+      <Box title="Connections">
+        <button onClick={() => open('Devices')}>PCs & permissions</button>
+        <button onClick={() => open('Network')}>Share Wi-Fi by QR</button>
+        <p>Use the Windows agent to pair phones and configure optional services.</p>
+      </Box>
+    </div>
+  )
+}
+export { Network }

@@ -1,0 +1,214 @@
+import ssl
+import time
+from unittest.mock import Mock
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from agent import windows
+from agent.host import certificates
+from agent.integrations import hardware
+from agent.server import API, make_app
+from agent.store import GRANTS, Store
+from agent.telemetry import Monitor
+
+URL = "https://127.0.0.1:8766"
+WS_URL = "wss://127.0.0.1:8766/api/v1/live"
+HEADERS = {"origin": URL, "x-halo": "dock"}
+
+
+@pytest.fixture
+def dock(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    app = make_app(store, URL)
+    fake = Mock()
+    monkeypatch.setattr(windows, "command", fake)
+    monkeypatch.setattr(windows, "audio", lambda: {"volume": 32})
+    monkeypatch.setattr(windows, "outputs", dict)
+    monkeypatch.setattr(windows, "now_playing", async_empty)
+    with TestClient(app, base_url=URL, headers=HEADERS) as client:
+        for _ in range(80):
+            if app.state.live.stamp:
+                break
+            time.sleep(0.05)
+        assert app.state.live.stamp
+        yield store, client, fake
+
+
+async def async_empty():
+    return None
+
+
+def pair(store, client, grants=GRANTS):
+    code = store.issue(grants)
+    data = {"name": "Test", "code": code}
+    r = client.post(API + "/pair", json=data)
+    assert r.status_code == 200, r.text
+    assert "HttpOnly" in r.headers["set-cookie"]
+    assert "Secure" in r.headers["set-cookie"]
+    assert client.post(API + "/pair", json=data).status_code == 401
+
+
+def test_connection_check_requires_active_pairing(dock):
+    store, client, fake = dock
+    assert client.get(API + "/connection").status_code == 401
+    pair(store, client, [])
+    device = client.get(API + "/status").json()["device"]
+    assert device["expires"] > time.time() * 1000
+    assert "token" not in device
+    detail = client.get(API + "/connection").json()
+    assert detail["secure"] and 0 <= detail["sampleAgeMs"] < 6000
+    assert len(detail) == 3
+    store.revoke(device["id"])
+    assert client.get(API + "/connection").status_code == 401
+    assert not fake.called
+
+
+def test_weather_and_display_permissions(dock, monkeypatch):
+    from agent import weather
+    from tests.test_weather import forecast_sample
+
+    monkeypatch.setattr(weather, "fetch", forecast_sample)
+    store, client, _ = dock
+    coords = {"lat": 12.97, "lon": 77.59}
+    screen = {"width": 412, "height": 836, "fits": True, "weather": True}
+    assert client.post(API + "/display", json=screen).status_code == 401
+    pair(store, client, [])
+    assert client.post(API + "/weather/forecast", json=coords).status_code == 403
+    assert (
+        client.post(API + "/weather/places", json={"name": "Mumbai"}).status_code == 403
+    )
+    pair(store, client, ["integrations"])
+    assert client.post(API + "/display", json=screen).is_success
+    assert client.post(API + "/display", json=dict(screen, width=-1)).status_code == 422
+    assert (
+        client.post(API + "/weather/forecast", json=dict(coords, lat=91)).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            API + "/weather/forecast", json=dict(coords, url="anything")
+        ).status_code
+        == 422
+    )
+    assert len(client.post(API + "/weather/forecast", json=coords).json()["daily"]) == 5
+
+
+def test_boundary(dock):
+    store, client, fake = dock
+    assert client.get(API + "/metrics").status_code == 401
+    assert client.post(API + "/actions/lock", json={}).status_code == 401
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(WS_URL):
+        pass
+    pair(store, client)
+    for headers in [
+        {"origin": "https://other.invalid"},
+        {"host": "other.invalid"},
+        {"x-halo": ""},
+    ]:
+        assert (
+            client.post(API + "/actions/lock", json={}, headers=headers).status_code
+            == 403
+        )
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(WS_URL, headers={"origin": "https://other.invalid"}),
+    ):
+        pass
+    assert not fake.called
+
+
+def test_live_revoke(dock):
+    store, client, fake = dock
+    pair(store, client, [])
+    assert client.get(API + "/metrics").json()["history"]
+    with client.websocket_connect(WS_URL) as stream:
+        assert "cpu" in stream.receive_json()
+        assert client.post(API + "/actions/lock", json={}).status_code == 403
+        assert client.post(API + "/capture", json={}).status_code == 403
+        assert client.get(API + "/files").status_code == 403
+        store.revoke(store.devices()[0]["id"])
+        with pytest.raises(WebSocketDisconnect):
+            stream.receive_json()
+    assert client.get(API + "/status").status_code == 401
+    assert not fake.called
+
+
+def test_actions(dock):
+    store, client, fake = dock
+    pair(store, client)
+    for k, v in [
+        ("shell", "dir"),
+        ("volume", -1),
+        ("volume", True),
+        ("launch", "bad.exe"),
+        ("mute", 0),
+        ("sleep", None),
+    ]:
+        assert client.post(API + "/actions/" + k, json={"value": v}).status_code >= 400
+    assert not fake.called
+    assert client.post(API + "/actions/volume", json={"value": 45}).is_success
+    assert fake.call_args.args[:2] == ("volume", 45)
+    nonce = client.post(API + "/prepare/shutdown", json={}).json()["nonce"]
+    for expected in (200, 409):
+        assert (
+            client.post(API + "/actions/shutdown", json={"confirm": nonce}).status_code
+            == expected
+        )
+    assert fake.call_count == 2
+    client.app.state.live.stamp = 0
+    assert client.post(API + "/actions/lock", json={}).status_code == 503
+    assert fake.call_count == 2
+
+
+def test_files(dock):
+    store, client, _ = dock
+    pair(store, client)
+    for name in ("../config.json", "NUL.txt", "a.exe", "a:ads.txt", "x\\evil.txt"):
+        assert (
+            client.post(
+                API + "/upload", content=b"no", headers={"x-name": name}
+            ).status_code
+            == 400
+        )
+    assert client.post(
+        API + "/upload", content=b"hi", headers={"x-name": "demo.txt"}
+    ).is_success
+    assert (store.folder / "Inbox/demo.txt").read_bytes() == b"hi"
+    assert (
+        client.post(
+            API + "/upload", content=b"no", headers={"x-name": "demo.txt"}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.get(API + "/download", params={"name": "../config.json"}).status_code
+        == 400
+    )
+    (store.folder / "Outbox/demo.txt").write_bytes(b"OK")
+    assert client.get(API + "/download", params={"name": "demo.txt"}).content == b"OK"
+
+
+def test_expiry_rate_and_sensors(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    code = store.issue([])
+    with monkeypatch.context() as m:
+        m.setattr(time, "monotonic", lambda: store.pending[1] + 2)
+        assert store.redeem(code, "Expired") is None
+    assert store.rate("test", 1, 60) and not store.rate("test", 1, 60)
+    assert (
+        hardware(
+            {
+                "Text": "Temperatures",
+                "Children": [{"Text": "CPU Package", "Value": "51.0 °C"}],
+            }
+        )["cpuTemp"]
+        == 51
+    )
+    sample = Monitor(store.cfg).sample()
+    assert 0 <= sample["cpu"] <= 100 and sample["drives"]
+    ca, crt, key = certificates(tmp_path, "192.168.1.9")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(crt, key)
+    assert ca.is_file() and "PRIVATE" not in crt.read_text()

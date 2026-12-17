@@ -1,0 +1,517 @@
+import asyncio
+import contextlib
+import logging
+import re
+import secrets
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from urllib.parse import unquote
+
+import httpx
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import VERSION, weather, windows
+from .integrations import Integrations
+from .store import ROOT, SESSION_SECONDS
+from .telemetry import Monitor, safe
+
+API = "/api/v1"
+POWER = {"sleep", "shutdown", "restart"}
+CONTROL = {
+    "mute",
+    "mic",
+    "volume",
+    "brightness",
+    "output",
+    "launch",
+    "lock",
+    "play",
+    "prev",
+    "next",
+}
+LINKS = {"home", "wake", "obs", "mqtt"}
+MAX_FILE = 32 * 1024 * 1024
+log = logging.getLogger(__name__)
+
+
+class Pair(BaseModel):
+    code: str = Field(pattern="^[0-9]{8}$")
+    name: str = Field(min_length=1, max_length=40)
+
+
+class Display(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    width: int = Field(ge=1, le=32768)
+    height: int = Field(ge=1, le=32768)
+    fits: bool
+    weather: bool
+
+
+class Action(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    value: bool | int | str | None = None
+    confirm: str = Field(default="", max_length=128)
+
+
+def check(value, detail="Invalid action or parameter", code=400):
+    if not value:
+        raise HTTPException(code, detail)
+
+
+def allowed_path(folder, name):
+    check(
+        0 < len(name) <= 140
+        and not re.search(r'[\x00-\x1f\\/:*?"<>|]', name)
+        and not name.startswith(".")
+        and not name.endswith((".", " "))
+    )
+    path = folder / name
+    check(
+        not path.is_reserved()
+        and not path.is_symlink()
+        and path.resolve().parent == folder.resolve()
+    )
+    return path
+
+
+async def winrt(fn, *args):
+    # Handle WinRT on a worker, off the tray's UI thread.
+    return await asyncio.to_thread(lambda: asyncio.run(asyncio.wait_for(fn(*args), 3)))
+
+
+class Live:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.apps = windows.applications(cfg)
+        self.monitor = Monitor(cfg)
+        self.links = Integrations(cfg)
+        self.values = {}
+        self.stamp = 0
+        self.history = deque(maxlen=180)
+        self.event = asyncio.Condition()
+        self.media = None
+        self.audio = {}
+        self.displays = {}
+
+    async def collect(self):
+        while True:
+            start = time.monotonic()
+            try:
+                values = await asyncio.to_thread(self.monitor.sample)
+                for name, value in (self.links.hw.get("values") or {}).items():
+                    if values.get(name) is None:
+                        values[name] = value
+                values["ping"] = self.links.hw.get("ping")
+                self.history.append(
+                    {
+                        key: values.get(key)
+                        for key in (
+                            "time",
+                            "cpu",
+                            "gpu",
+                            "ram",
+                            "gpuTemp",
+                            "cpuTemp",
+                            "up",
+                            "down",
+                            "disk",
+                            "fps",
+                        )
+                    }
+                )
+                self.values = values
+                self.stamp = time.monotonic()
+                async with self.event:
+                    self.event.notify_all()
+            except Exception:
+                log.exception("Sample failed")
+            await asyncio.sleep(max(0.1, 2 - (time.monotonic() - start)))
+
+    async def player(self):
+        while True:
+            self.audio = await asyncio.to_thread(safe, windows.audio, {})
+            try:
+                self.media = await winrt(windows.now_playing)
+            except Exception:
+                log.debug("Media session unavailable", exc_info=True)
+                self.media = None
+            await asyncio.sleep(2)
+
+    def snapshot(self, device, initial):
+        data = {**self.values, "audio": self.audio, "media": self.media}
+        if initial:
+            data["history"] = list(self.history)
+        if "integrations" in device["grants"]:
+            data["links"] = self.links.data
+        return data
+
+
+def make_app(store, origin, live=None):
+    secure = origin.startswith("https://")
+    cookie = "__Host-halo" if secure else "halo_local"
+    host = origin.split("://")[1]
+    live = live or Live(store.cfg)
+    cfg = store.cfg
+    challenges = {}
+    active = set()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        tasks = [
+            asyncio.create_task(job())
+            for job in (live.collect, live.player, live.links.run)
+        ]
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.live = live
+
+    @app.middleware("http")
+    async def boundary(request: Request, call_next):
+        h = request.headers
+        if h.get("host") != host or (h.get("origin") and h["origin"] != origin):
+            return Response(status_code=403)
+        if request.method not in ("GET", "HEAD"):
+            if h.get("origin") != origin or h.get("x-halo") != "dock":
+                return Response(status_code=403)
+            size = h.get("content-length", "")
+            limit = MAX_FILE if request.url.path == API + "/upload" else 90000
+            if not size.isdigit() or int(size) > limit or h.get("transfer-encoding"):
+                return Response(status_code=413)
+        response = await call_next(request)
+        response.headers.update(
+            {
+                "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' "
+                + origin.replace("http", "ws", 1),
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store"
+                if request.url.path.startswith("/api/")
+                else "no-cache",
+            }
+        )
+        return response
+
+    def require(request: Request):
+        device = store.device(request.cookies.get(cookie))
+        check(device, "Pair this device again", 401)
+        return device
+
+    def permission(device, grant):
+        check(grant in device["grants"], "Permission not granted on this PC", 403)
+
+    def fresh():
+        check(time.monotonic() - live.stamp < 6, "Waiting for fresh PC data", 503)
+
+    @app.post(API + "/pair")
+    def pair(body: Pair, response: Response, request: Request):
+        check(
+            store.rate("pair:" + request.client.host, 6, 60)
+            and store.rate("pair", 30, 180),
+            "Too many attempts. Wait a minute.",
+            429,
+        )
+        check(body.name.strip(), "Enter a device name")
+        token = store.redeem(body.code, body.name.strip())
+        check(token, "Incorrect or expired code", 401)
+        response.set_cookie(
+            cookie,
+            token,
+            httponly=True,
+            secure=secure,
+            samesite="strict",
+            max_age=SESSION_SECONDS,
+        )
+        return {"ok": True}
+
+    paired = Depends(require)
+
+    @app.post(API + "/forget")
+    def forget(response: Response, device=paired):
+        store.revoke(device["id"])
+        response.delete_cookie(cookie, secure=secure, httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @app.get(API + "/status")
+    def status(device=paired):
+        result = {
+            "device": device,
+            "version": VERSION,
+            "apps": [],
+            "outputs": {},
+            "wake": [],
+            "home": [],
+            "mqtt": [],
+            "obs": False,
+        }
+        if "control" in device["grants"]:
+            result.update(apps=list(live.apps), outputs=safe(windows.outputs, {}))
+        if "integrations" in device["grants"]:
+            ha = cfg.get("home_assistant") or {}
+            result.update(
+                weatherPlace=live.links.place,
+                obs=bool(cfg.get("obs")),
+                wake=list(cfg.get("wake", {})),
+                mqtt=list((cfg.get("mqtt") or {}).get("actions", {})),
+                home=[
+                    n
+                    for n, v in ha.get("entities", {}).items()
+                    if v.split(".")[0] in ("switch", "fan", "light", "input_boolean")
+                ],
+            )
+        return result
+
+    @app.get(API + "/connection")
+    def connection(device=paired):
+        check(store.rate("check:" + device["id"], 15, 60), "Try again shortly", 429)
+        age = time.monotonic() - live.stamp if live.stamp else None
+        return {
+            "version": VERSION,
+            "sampleAgeMs": round(age * 1000) if age is not None else None,
+            "secure": secure,
+        }
+
+    def weather_access(device=paired):
+        permission(device, "integrations")
+        check(
+            store.rate("weather:" + device["id"], 20, 60),
+            "Wait a minute before trying again",
+            429,
+        )
+
+    @app.post(API + "/weather/places", dependencies=[Depends(weather_access)])
+    async def places(query: weather.CitySearch):
+        try:
+            return await asyncio.wait_for(weather.search(query.name), 7)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError):
+            raise HTTPException(
+                503, "City search unavailable. Check the PC's internet connection."
+            )
+
+    @app.post(API + "/weather/forecast", dependencies=[Depends(weather_access)])
+    async def forecast(location: weather.Coordinates):
+        result = await live.links.forecasts.get(location)
+        check(result, "Forecast unavailable. Try again shortly.", 503)
+        return result
+
+    @app.post(API + "/display")
+    def screen_status(screen: Display, device=paired):
+        check(
+            store.rate("display:" + device["id"], 30, 60),
+            "Wait before checking again",
+            429,
+        )
+        live.displays[device["id"]] = (screen, time.monotonic())
+        return {"ok": True}
+
+    @app.get(API + "/metrics")
+    async def metrics(device=paired):
+        fresh()
+        return live.snapshot(device, True)
+
+    @app.websocket(API + "/live")
+    async def socket(ws: WebSocket):
+        token = ws.cookies.get(cookie)
+        if (
+            ws.headers.get("host") != host
+            or ws.headers.get("origin") != origin
+            or not store.device(token)
+        ):
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+        sent = 0
+        try:
+            while True:
+                device = store.device(token)
+                if not device:
+                    await ws.close(code=4401)
+                    return
+                if live.stamp > sent and time.monotonic() - live.stamp < 6:
+                    data = live.snapshot(device, not sent)
+                    sent = live.stamp
+                    await asyncio.wait_for(ws.send_json(data), 4)
+                async with live.event:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(live.event.wait(), 3)
+        except (TimeoutError, WebSocketDisconnect, OSError, RuntimeError):
+            pass
+
+    @app.post(API + "/prepare/{key}")
+    def prepare(key: str, device=paired):
+        permission(device, "power")
+        check(key in POWER)
+        fresh()
+        nonce = secrets.token_urlsafe(24)
+        challenges[device["id"]] = (key, nonce, time.monotonic() + 20)
+        return {"nonce": nonce}
+
+    @app.post(API + "/actions/{key}")
+    async def perform(key: str, body: Action, device=paired):
+        check(key in POWER | CONTROL | LINKS, "Unknown action", 404)
+        grant = (
+            "power" if key in POWER else "integrations" if key in LINKS else "control"
+        )
+        permission(device, grant)
+        fresh()
+        uid = device["id"]
+        check(store.rate("action:" + uid, 30, 10), "Slow down and try again", 429)
+        check(uid not in active, "Another action is in progress", 409)
+        value = body.value
+        if key in POWER:
+            item = challenges.pop(uid, None)
+            check(
+                item
+                and key == item[0]
+                and body.confirm == item[1]
+                and time.monotonic() < item[2],
+                "Confirm again on your device",
+                409,
+            )
+        if key in ("volume", "brightness"):
+            check(type(value) is int and 0 <= value <= 100)
+        elif key in ("mic", "mute"):
+            check(type(value) is bool)
+        elif key in ("launch", "output") or key in LINKS:
+            check(isinstance(value, str) and len(value) <= 256)
+            if key == "launch":
+                check(value in live.apps)
+            if key == "obs":
+                check(
+                    cfg.get("obs")
+                    and value
+                    in {"recordStart", "recordStop", "streamStart", "streamStop"}
+                )
+        else:
+            check(value is None)
+        active.add(uid)
+        try:
+            if key in LINKS:
+                await live.links.command(key, value)
+            elif key in ("prev", "play", "next"):
+                await winrt(windows.media_control, key)
+            else:
+                await asyncio.to_thread(windows.command, key, value, live.apps)
+            if key in ("volume", "mute", "mic", "output"):
+                live.audio = await asyncio.to_thread(safe, windows.audio, {})
+        except Exception as exc:  # noqa: BLE001 - reject driver and adapter errors without leaking secrets
+            log.debug("Action unavailable (%s)", type(exc).__name__)
+            store.audit(device, key, "unavailable")
+            raise HTTPException(
+                409, "Action unavailable. Check the device or integration on your PC."
+            )
+        finally:
+            active.discard(uid)
+        store.audit(device, key, "ok")
+        return {"ok": True, "audio": live.audio}
+
+    def sharing(device=paired):
+        permission(device, "share")
+        fresh()
+        check(
+            store.rate("share:" + device["id"], 12, 60), "Transfer limit reached", 429
+        )
+        return device
+
+    shared = Depends(sharing)
+
+    @app.post(API + "/clipboard")
+    def clipboard(body: Action, device=shared):
+        value = body.value
+        check(value is None or isinstance(value, str) and len(value) <= 20000)
+        try:
+            text = windows.clip(value)
+        except (OSError, ValueError, TypeError, windows.clipboard.error) as exc:
+            log.debug("Clipboard unavailable (%s)", type(exc).__name__)
+            raise HTTPException(409, "Clipboard busy or no text available")
+        store.audit(
+            device, "clipboard read" if value is None else "clipboard write", "ok"
+        )
+        return {"text": text}
+
+    @app.post(API + "/capture")
+    def capture(device=shared):
+        data = windows.capture()
+        store.audit(device, "screenshot", "ok")
+        return Response(data, media_type="image/jpeg")
+
+    @app.post(API + "/upload")
+    async def upload(request: Request, device=shared):
+        name = unquote(request.headers.get("x-name", ""))
+        folder = store.folder / "Inbox"
+        dest = allowed_path(folder, name)
+        check(
+            dest.suffix.lower()
+            in {
+                ".jpg",
+                ".png",
+                ".jpeg",
+                ".webp",
+                ".heic",
+                ".mov",
+                ".mp4",
+                ".m4a",
+                ".wav",
+                ".mp3",
+                ".txt",
+                ".pdf",
+                ".json",
+                ".csv",
+                ".zip",
+                ".docx",
+                ".xlsx",
+                ".pptx",
+            },
+            "Unsupported file type",
+        )
+        check(
+            sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) < 1024**3,
+            "Empty the PC inbox first",
+            409,
+        )
+        data = await request.body()
+        check(0 < len(data) <= MAX_FILE)
+        try:
+            with dest.open("xb") as f:
+                f.write(data)
+        except FileExistsError:
+            raise HTTPException(409, "A file with this name is already in Inbox")
+        store.audit(device, "upload", "ok")
+        return {"ok": True}
+
+    @app.get(API + "/files")
+    def files(device=shared):
+        return [
+            p.name
+            for p in (store.folder / "Outbox").iterdir()
+            if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
+        ]
+
+    @app.get(API + "/download")
+    def download(name: str, device=shared):
+        path = allowed_path(store.folder / "Outbox", name)
+        check(path.is_file(), "No longer shared", 404)
+        store.audit(device, "download", "ok")
+        return FileResponse(
+            path, filename=path.name, media_type="application/octet-stream"
+        )
+
+    app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="dashboard")
+    return app

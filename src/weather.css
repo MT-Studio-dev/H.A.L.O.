@@ -1,0 +1,250 @@
+.halo .wxLine {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  min-height: 44px;
+  font-size: clamp(14px, 2.35vmin, 20px);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+.wxLine strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.wxLine > svg:first-child {
+  width: 1.36em;
+  height: 1.36em;
+  color: var(--accent);
+}
+.wxLine > svg:last-child {
+  width: 15px;
+  color: var(--soft);
+}
+.wxLine .wxCity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 11em;
+  color: var(--soft);
+}
+.wxSummary,
+.wxOld {
+  color: var(--soft);
+  font-size: 0.92em;
+}
+.wxOld {
+  color: var(--danger);
+}
+.wxLine .wxSummary:before {
+  content: '·';
+  padding-right: 9px;
+}
+.halo .clockPane:has(.wxLine) {
+  gap: clamp(0px, 1.15dvh, 18px);
+}
+.clockPane:has(.wxLine) .net {
+  font-size: clamp(17px, 2.65vw, 27px);
+}
+.halo .standby:has(.wxLine) {
+  gap: clamp(12px, 2.3dvh, 28px);
+  padding: var(--top) var(--gutter) var(--bottom);
+}
+.standby .wxLine {
+  font-size: clamp(17px, 3vmin, 27px);
+}
+.wxPanel {
+  padding-bottom: 3px;
+}
+.wxPanel a {
+  color: var(--accent);
+}
+.wxPanel .wxUnit {
+  flex: none;
+  min-width: 48px;
+}
+.wxPanel .wxLocation {
+  text-align: left;
+  justify-content: flex-start;
+  flex: 1;
+}
+.wxLocation span {
+  flex: 1;
+}
+.wxPanel .wxHero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 0 10px;
+}
+.wxHero > svg {
+  width: clamp(32px, 10vw, 52px);
+  height: auto;
+  color: var(--accent);
+  stroke-width: 1.6;
+}
+.wxHero strong {
+  font:
+    500 clamp(42px, 13vw, 62px)/1 Space,
+    Inter,
+    sans-serif;
+  letter-spacing: -0.06em;
+}
+.wxHero b {
+  font-size: 16px;
+}
+.wxPanel .wxSplit {
+  border-block-start: 1px solid var(--line);
+  padding-top: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.wxSplit span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--soft);
+  font-size: 13px;
+}
+.wxSplit b {
+  color: var(--text);
+}
+.wxSplit svg {
+  height: 16px;
+  width: 16px;
+  color: var(--accent);
+}
+.wxHours {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 14px 3px;
+  background: var(--bg);
+  border-radius: var(--rad);
+}
+.wxHours div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-direction: column;
+}
+.wxHours div small {
+  font-size: 12px;
+}
+.wxHours + small {
+  font-size: 12px;
+  text-align: center;
+  margin-top: -7px;
+}
+.wxHours svg,
+.wxDays svg {
+  color: var(--accent);
+}
+.wxDays > div {
+  display: grid;
+  grid-template-columns: 1.4fr 0.75fr 1fr 1fr 0.85fr;
+  align-items: center;
+  gap: 6px;
+  padding-block: 6px;
+  font-size: 14px;
+}
+.wxDays span,
+.wxDays b:last-child {
+  text-align: right;
+}
+.wxDays span {
+  color: var(--soft);
+}
+.wxDays small,
+.wxHours div small:last-child {
+  color: var(--accent);
+}
+@media (orientation: portrait) and (max-height: 790px) {
+  .halo .clockPane:has(.wxLine) {
+    gap: 0;
+  }
+  .halo .clockPane:has(.wxLine) .digits {
+    font-size: min(18.5vw, 9dvh);
+  }
+}
+@media (orientation: portrait) and (max-height: 660px) {
+  .halo .clockPane:has(.wxLine) {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    align-content: center;
+    column-gap: 14px;
+  }
+  .clockPane:has(.wxLine) .when {
+    grid-column: 1/-1;
+    justify-self: center;
+  }
+  .clockPane .wxSummary,
+  .clockPane .wxCity {
+    display: none;
+  }
+  .clockPane:has(.wxLine) .net {
+    gap: 9px;
+    font-size: 15px;
+  }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .halo .clockPane:has(.wxLine) {
+    gap: 0;
+  }
+  .clockPane:has(.wxLine) .digits {
+    font-size: min(9vw, 16dvh);
+  }
+  .clockPane:has(.wxLine) .net {
+    font-size: 18px;
+    gap: 14px;
+  }
+  .standby:has(.wxLine) .digits {
+    font-size: min(24vw, 33dvh);
+  }
+  .halo .standby:has(.wxLine) {
+    gap: 6px;
+  }
+}
+@media (orientation: landscape) and (max-width: 780px) {
+  .clockPane .wxSummary {
+    display: none;
+  }
+}
+@media (orientation: landscape) and (max-height: 355px) {
+  .halo .clockPane:has(.wxLine) {
+    display: grid;
+    grid-template-columns: max-content auto;
+    gap: 0 10px;
+    justify-content: start;
+    align-content: center;
+  }
+  .clockPane:has(.wxLine) .when {
+    grid-column: 1/-1;
+  }
+  .clockPane .wxLine .wxCity,
+  .clockPane .wxSummary {
+    display: none;
+  }
+  .clockPane:has(.wxLine) .net {
+    font-size: 15px;
+    gap: 6px;
+  }
+  .standby:has(.wxLine) .digits {
+    font-size: 29dvh;
+  }
+  .standby:has(.wxLine) .date {
+    font-size: 15px;
+  }
+}
+@media (max-width: 360px) {
+  .wxLine .wxSummary {
+    display: none;
+  }
+  .wxHours div small {
+    font-size: 11px;
+  }
+}

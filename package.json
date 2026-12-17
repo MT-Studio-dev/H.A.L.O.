@@ -1,0 +1,29 @@
+{
+  "name": "halo-dock",
+  "version": "0.2.0",
+  "description": "H.A.L.O. by MT Studio",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "playwright test",
+    "dev": "vite --host 127.0.0.1"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource-variable/space-grotesk": "5.3.1",
+    "lucide-react": "1.91.0",
+    "qrcode.react": "4.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

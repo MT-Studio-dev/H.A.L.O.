@@ -1,0 +1,173 @@
+"""Sample the host once for all subscribers. Optional sources may be absent."""
+
+import ctypes
+import json
+import logging
+import socket
+import time
+from pathlib import Path
+
+import psutil
+import pynvml as nv
+
+log = logging.getLogger(__name__)
+
+
+def safe(fn, fallback=None):
+    try:
+        return fn()
+    except Exception:
+        log.debug("Optional reading unavailable", exc_info=True)
+        return fallback
+
+
+def read_gpu():
+    nv.nvmlInit()
+    try:
+        # Hybrid graphics drivers can suspend the device between samples.
+        return gpu_data(nv.nvmlDeviceGetHandleByIndex(0))
+    finally:
+        nv.nvmlShutdown()
+
+
+def gpu_data(gpu):
+    mem = safe(lambda: nv.nvmlDeviceGetMemoryInfo(gpu))
+    return {
+        "gpu": safe(lambda: nv.nvmlDeviceGetUtilizationRates(gpu).gpu),
+        "gpuName": safe(lambda: nv.nvmlDeviceGetName(gpu)),
+        "gpuTemp": safe(
+            lambda: nv.nvmlDeviceGetTemperature(gpu, nv.NVML_TEMPERATURE_GPU)
+        ),
+        "gpuClock": safe(
+            lambda: nv.nvmlDeviceGetClockInfo(gpu, nv.NVML_CLOCK_GRAPHICS)
+        ),
+        "gpuFan": safe(lambda: nv.nvmlDeviceGetFanSpeed(gpu)),
+        "vram": round(mem.used / 2**20) if mem else None,
+        "vramTotal": round(mem.total / 2**20) if mem else None,
+    }
+
+
+def drives():
+    values = []
+    for part in psutil.disk_partitions():
+        if "cdrom" in part.opts or "removable" in part.opts or "remote" in part.opts:
+            continue
+        d = safe(lambda path=part.mountpoint: psutil.disk_usage(path))
+        if d:
+            values.append(
+                {
+                    "name": part.device.rstrip("\\"),
+                    "used": round(d.used / 2**30, 1),
+                    "total": round(d.total / 2**30, 1),
+                    "load": d.percent,
+                }
+            )
+    return values
+
+
+def counters():
+    net = psutil.net_io_counters(pernic=True)
+    # Exclude loopback, VM bridges and disconnected adapters.
+    stats = psutil.net_if_stats()
+    adapters = [
+        s
+        for n, s in net.items()
+        if n in stats
+        and stats[n].isup
+        and not n.lower().startswith(("loopback", "vethernet", "vmware", "virtualbox"))
+    ]
+    disk = psutil.disk_io_counters()
+    return (
+        time.monotonic(),
+        sum(s.bytes_recv for s in adapters),
+        sum(s.bytes_sent for s in adapters),
+        disk.read_bytes if disk else 0,
+        disk.write_bytes if disk else 0,
+    )
+
+
+class Monitor:
+    def __init__(self, cfg):
+        self.host = cfg["name"] or socket.gethostname()
+        self.last = counters()
+        self.cfg = cfg
+        self.slow = {}
+        self.previous = {}
+        self.next_scan = 0
+        psutil.cpu_percent(percpu=True)
+
+    def scan(self, elapsed):
+        processes = []
+        current = {}
+        for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_times"]):
+            p = proc.info
+            if not p["pid"] or not p["memory_info"] or not p["cpu_times"]:
+                continue
+            cpu = p["cpu_times"].user + p["cpu_times"].system
+            current[proc.pid] = cpu
+            load = (
+                (cpu - self.previous.get(proc.pid, cpu))
+                * 100
+                / elapsed
+                / (psutil.cpu_count() or 1)
+            )
+            processes.append(
+                {
+                    "name": p["name"],
+                    "ram": round(p["memory_info"].rss / 2**20),
+                    "cpu": round(max(0, min(load, 100)), 1),
+                }
+            )
+        self.previous = current
+        heavy = sorted(processes, key=lambda i: i["ram"], reverse=True)[:6]
+        for item in sorted(processes, key=lambda i: i["cpu"], reverse=True)[:5]:
+            if item not in heavy:
+                heavy.append(item)
+        self.slow = {
+            "drives": drives(),
+            "processes": heavy,
+            "cpuClock": safe(lambda: round(psutil.cpu_freq().current)),
+        }
+
+    def sample(self):
+        cur = counters()
+        delta = max(cur[0] - self.last[0], 0.01)
+        rates = [
+            round(max(0, a - b) * mult / 1e6 / delta, 2)
+            for a, b, mult in zip(cur[1:], self.last[1:], [8, 8, 1, 1])
+        ]
+        self.last = cur
+        if cur[0] >= self.next_scan:
+            self.scan(max(cur[0] - self.next_scan + 6, 0.01))
+            self.next_scan = cur[0] + 6
+        cores = psutil.cpu_percent(percpu=True)
+        mem = psutil.virtual_memory()
+        result = dict(
+            host=self.host,
+            time=int(time.time() * 1000),
+            uptime=ctypes.windll.kernel32.GetTickCount64() // 1000,
+            cpu=round(sum(cores) / max(1, len(cores)), 1),
+            cores=cores,
+            ram=mem.percent,
+            ramTotal=round(mem.total / 2**30, 1),
+            ramFree=round(mem.available / 2**30, 1),
+            disk=next((d["load"] for d in self.slow["drives"]), None),
+            down=rates[0],
+            up=rates[1],
+            read=rates[2],
+            write=rates[3],
+            **self.slow,
+        )
+        result.update(safe(read_gpu, {}))
+        if self.cfg.get("fps_file"):
+
+            def fps():
+                path = Path(self.cfg["fps_file"])
+                if time.time() - path.stat().st_mtime <= 8:
+                    return max(0, min(5000, int(json.loads(path.read_text())["fps"])))
+
+            result["fps"] = safe(fps)
+        return result
+
+
+ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_ulonglong
