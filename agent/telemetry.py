@@ -1,11 +1,9 @@
 """Sample the host once for all subscribers. Optional sources may be absent."""
 
 import ctypes
-import json
 import logging
 import socket
 import time
-from pathlib import Path
 
 import psutil
 import pynvml as nv
@@ -42,6 +40,7 @@ def gpu_data(gpu):
             lambda: nv.nvmlDeviceGetClockInfo(gpu, nv.NVML_CLOCK_GRAPHICS)
         ),
         "gpuFan": safe(lambda: nv.nvmlDeviceGetFanSpeed(gpu)),
+        "gpuPower": safe(lambda: round(nv.nvmlDeviceGetPowerUsage(gpu) / 1000, 1)),
         "vram": round(mem.used / 2**20) if mem else None,
         "vramTotal": round(mem.total / 2**20) if mem else None,
     }
@@ -91,16 +90,22 @@ class Monitor:
         self.host = cfg["name"] or socket.gethostname()
         self.last = counters()
         self.cfg = cfg
-        self.slow = {}
+        self.slow = {"drives": [], "processes": []}
+        self.running_sensors = frozenset()
         self.previous = {}
-        self.next_scan = 0
         psutil.cpu_percent(percpu=True)
 
     def scan(self, elapsed):
         processes = []
         current = {}
+        providers = set()
         for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_times"]):
             p = proc.info
+            if (p["name"] or "").lower() in (
+                "librehardwaremonitor.exe",
+                "openhardwaremonitor.exe",
+            ):
+                providers.add(p["name"].lower())
             if not p["pid"] or not p["memory_info"] or not p["cpu_times"]:
                 continue
             cpu = p["cpu_times"].user + p["cpu_times"].system
@@ -119,6 +124,7 @@ class Monitor:
                 }
             )
         self.previous = current
+        self.running_sensors = frozenset(providers)
         heavy = sorted(processes, key=lambda i: i["ram"], reverse=True)[:6]
         for item in sorted(processes, key=lambda i: i["cpu"], reverse=True)[:5]:
             if item not in heavy:
@@ -129,7 +135,7 @@ class Monitor:
             "cpuClock": safe(lambda: round(psutil.cpu_freq().current)),
         }
 
-    def sample(self):
+    def sample(self, include_scan=True):
         cur = counters()
         delta = max(cur[0] - self.last[0], 0.01)
         rates = [
@@ -137,9 +143,9 @@ class Monitor:
             for a, b, mult in zip(cur[1:], self.last[1:], [8, 8, 1, 1])
         ]
         self.last = cur
-        if cur[0] >= self.next_scan:
-            self.scan(max(cur[0] - self.next_scan + 6, 0.01))
-            self.next_scan = cur[0] + 6
+        if include_scan:
+            self.scan(delta)
+        slow = self.slow
         cores = psutil.cpu_percent(percpu=True)
         mem = psutil.virtual_memory()
         result = dict(
@@ -151,22 +157,23 @@ class Monitor:
             ram=mem.percent,
             ramTotal=round(mem.total / 2**30, 1),
             ramFree=round(mem.available / 2**30, 1),
-            disk=next((d["load"] for d in self.slow["drives"]), None),
+            disk=next((d["load"] for d in slow["drives"]), None),
             down=rates[0],
             up=rates[1],
             read=rates[2],
             write=rates[3],
-            **self.slow,
+            **slow,
         )
         result.update(safe(read_gpu, {}))
-        if self.cfg.get("fps_file"):
-
-            def fps():
-                path = Path(self.cfg["fps_file"])
-                if time.time() - path.stat().st_mtime <= 8:
-                    return max(0, min(5000, int(json.loads(path.read_text())["fps"])))
-
-            result["fps"] = safe(fps)
+        if result.get("vramTotal") and result.get("vram") is not None:
+            result["vramLoad"] = round(100 * result["vram"] / result["vramTotal"], 1)
+        battery = safe(psutil.sensors_battery)
+        if battery:
+            result["battery"] = round(battery.percent, 1)
+            result["plugged"] = battery.power_plugged
+            result["batteryMinutes"] = (
+                battery.secsleft // 60 if battery.secsleft >= 0 else None
+            )
         return result
 
 

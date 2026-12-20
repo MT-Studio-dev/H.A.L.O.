@@ -58,6 +58,16 @@
 .wxPanel {
   padding-bottom: 3px;
 }
+.locationMode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.locationMode button {
+  flex: 1 1 126px;
+  line-height: 1.25;
+  padding: 8px;
+}
 .wxPanel a {
   color: var(--accent);
 }
@@ -162,15 +172,32 @@
 .wxHours div small:last-child {
   color: var(--accent);
 }
-@media (orientation: portrait) and (max-height: 790px) {
+/* The notch, status bar and home indicator can all take space from the clock. */
+@media (orientation: portrait) {
+  .dock:has(.wxLine) {
+    grid-template-rows: minmax(0, 0.96fr) minmax(154px, 1fr) auto auto;
+  }
+  .halo .clockPane:has(.wxLine) {
+    gap: clamp(0px, calc(4dvh - 31px), 14px);
+  }
+  .clockPane:has(.wxLine) .digits {
+    font-size: min(22vw, 10dvh);
+  }
+}
+@media (orientation: portrait) and (max-height: 800px) {
   .halo .clockPane:has(.wxLine) {
     gap: 0;
   }
   .halo .clockPane:has(.wxLine) .digits {
-    font-size: min(18.5vw, 9dvh);
+    font-size: min(20vw, 9dvh);
   }
 }
-@media (orientation: portrait) and (max-height: 660px) {
+@media (orientation: portrait) and (max-height: 750px) {
+  .dock:has(.wxLine) {
+    grid-template-rows: minmax(110px, 0.82fr) minmax(126px, 1fr) auto auto;
+  }
+}
+@media (orientation: portrait) and (max-height: 685px) {
   .halo .clockPane:has(.wxLine) {
     display: grid;
     grid-template-columns: auto auto;

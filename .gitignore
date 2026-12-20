@@ -15,6 +15,7 @@ release/
 .env
 config.json
 connection.json
+phone-name.txt
 halo-check.json
 *.log
 *.cer

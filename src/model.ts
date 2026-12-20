@@ -20,6 +20,12 @@ export const measures = [
   'fps',
   'down',
   'up',
+  'battery',
+  'vramLoad',
+  'gpuPower',
+  'fanRpm',
+  'cpuClock',
+  'gpuClock',
 ] as const
 export type Metric = (typeof measures)[number]
 export const labels: Record<Metric, string> = {
@@ -32,7 +38,42 @@ export const labels: Record<Metric, string> = {
   fps: 'FPS',
   down: 'Download',
   up: 'Upload',
+  battery: 'PC battery',
+  vramLoad: 'VRAM',
+  gpuPower: 'GPU power',
+  fanRpm: 'Fan',
+  cpuClock: 'CPU clock',
+  gpuClock: 'GPU clock',
 }
+export const units: Record<Metric, string> = {
+  cpu: '%',
+  ram: '%',
+  disk: '%',
+  gpu: '%',
+  battery: '%',
+  vramLoad: '%',
+  cpuTemp: '°C',
+  gpuTemp: '°C',
+  down: 'Mbps',
+  up: 'Mbps',
+  fps: 'fps',
+  gpuPower: 'W',
+  fanRpm: 'rpm',
+  cpuClock: 'MHz',
+  gpuClock: 'MHz',
+}
+export const sensorHelp: Partial<Record<Metric, string>> = {
+  cpuTemp:
+    'Run LibreHardwareMonitor on the PC with a working WMI provider or configure its local JSON feed. CPU package and core temperatures are supported.',
+  fanRpm:
+    'Run a supported hardware monitor on the PC. Fan speed appears only when the hardware exposes RPM.',
+  fps: 'In the H.A.L.O. window on Windows, choose Sensors → Choose FPS file. Select an updating PresentMon CSV or FPS JSON file.',
+  gpuPower: 'This GPU or driver is not reporting power draw.',
+  battery: 'The PC has no battery reading available.',
+  gpuTemp: 'GPU temperature requires driver or hardware monitor support.',
+  vramLoad: 'Dedicated video memory usage requires a supported GPU driver.',
+}
+export const sensorGroups = [measures.slice(0, 9), measures.slice(9)]
 export type Layout = { id: Metric; wide: boolean }[]
 export const defaultLayout = (p: Profile): Layout =>
   (p === 'Gaming' ? ['gpu', 'gpuTemp', 'cpu', 'fps'] : ['cpu', 'ram', 'gpu', 'disk']).map((id) => ({
@@ -47,6 +88,7 @@ export type Macro = {
 export type Task = { id: number; text: string; due: string; done: boolean; notified?: boolean }
 export type Place = { name: string; region: string; lat: number; lon: number }
 export type Settings = {
+  weatherLocationFor: string
   showWeather: boolean
   place: Place | null
   fahrenheit: boolean
@@ -74,6 +116,7 @@ export type Settings = {
   shortcuts: string[] | null
 }
 export const defaults: Settings = {
+  weatherLocationFor: '',
   showWeather: true,
   place: null,
   fahrenheit: false,
@@ -125,11 +168,12 @@ export type Links = {
   } | null
 }
 export type Data = Point & {
+  grants?: string[]
   host: string
   uptime: number
   cores: number[]
-  cpuClock?: number
-  gpuClock?: number
+  plugged?: boolean | null
+  batteryMinutes?: number | null
   gpuName?: string
   ramTotal: number
   ramFree: number
@@ -261,6 +305,19 @@ export function useLive(interval: number) {
         channel.onmessage = (event) => {
           if (disposed || channel !== ws) return
           const d: Data = JSON.parse(event.data)
+          if (d.grants && d.grants.join('/') !== result.device.grants.join('/')) {
+            // Refresh the entire status (apps, outputs, services and weather) using
+            // the same HttpOnly cookie. Drop any data from the old access level.
+            ws = undefined
+            channel.close()
+            clearInterval(watchdog)
+            fresh.current = 0
+            setData(null)
+            setInfo(null)
+            setStatus('connecting')
+            restart((previous) => previous + 1)
+            return
+          }
           received = Date.now()
           fresh.current = received
           retries = 0

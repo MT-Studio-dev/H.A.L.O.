@@ -77,7 +77,11 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
         <h1>{offline ? 'PC offline' : 'Pair your display'}</h1>
         <p>
           {offline
-            ? 'Start H.A.L.O. and check the PC address. If it changed, open the new QR from the Windows app.'
+            ? location.hostname.endsWith('.ts.net')
+              ? 'Check Tailscale on both devices and confirm Serve is running on the PC.'
+              : location.hostname.endsWith('.local')
+                ? 'Reconnect the PC and phone to the same network. Keep this link while H.A.L.O. retries.'
+                : 'Start H.A.L.O. and check the address on the PC. Use Stable phone link to keep your pairing when the IP changes.'
             : 'Choose New pairing code in the Windows agent. Enter the eight digits here.'}
         </p>
         {offline ? (
@@ -136,15 +140,31 @@ function App() {
     action: string
     fn: () => void
     detail?: string
+    expires?: number
   } | null>(null)
+  const countdown = confirmation?.expires
+    ? Math.max(0, Math.min(20, Math.ceil((confirmation.expires - now.getTime()) / 1000)))
+    : undefined
   const [idle, setIdle] = useState(false),
     [busy, setBusy] = useState(false)
+  const lastAccess = useRef<{ id: string; grants: string } | null>(null)
+  useEffect(() => {
+    if (!info) return
+    const { id, grants } = info.device
+    const changed = lastAccess.current?.id === id && lastAccess.current.grants !== grants.join('/')
+    lastAccess.current = { id, grants: grants.join('/') }
+    if (changed) {
+      confirm(null)
+      open((current) => (current === 'Devices' ? current : null))
+      notice('Permissions updated on your PC')
+    }
+  }, [info])
   const [metric, setMetric] = useState<Metric>('cpu')
   const working = useRef(false),
     lastActivity = useRef(Date.now()),
     previous = useRef<Profile>('Overview')
   const live = status === 'live'
-  const forecast = useForecast(info, s, live, now)
+  const forecast = useForecast(info, s, live, now, update)
   const slot = timeOf(now),
     night =
       s.automatic && (s.from < s.to ? slot >= s.from && slot < s.to : slot >= s.from || slot < s.to)
@@ -350,7 +370,8 @@ function App() {
     open,
     can,
     run,
-    ask: (action: string, fn: () => void, detail?: string) => confirm({ action, fn, detail }),
+    ask: (action: string, fn: () => void, detail?: string, expires?: number) =>
+      confirm({ action, fn, detail, expires }),
     layout,
     layoutKey,
     select,
@@ -495,13 +516,27 @@ function App() {
         <Dialog title={confirmation.action + '?'} close={() => confirm(null)}>
           <div className="stack">
             <p>{confirmation.detail || 'This will act on ' + (data?.host || 'your PC') + '.'}</p>
+            {countdown !== undefined && (
+              <>
+                <progress aria-label="Confirmation time remaining" max={20} value={countdown} />
+                <small>
+                  {countdown
+                    ? 'Confirm within ' + countdown + ' seconds'
+                    : 'Confirmation expired. Cancel and select the action again.'}
+                </small>
+              </>
+            )}
             <div className="grid2">
               <button onClick={() => confirm(null)}>Cancel</button>
               <button
                 className="danger"
-                disabled={!live || busy}
+                disabled={!live || busy || countdown === 0}
                 onClick={() => {
                   confirm(null)
+                  if (confirmation.expires && Date.now() >= confirmation.expires) {
+                    notice('Confirmation expired. Choose the action again.')
+                    return
+                  }
                   confirmation.fn()
                 }}
               >

@@ -91,6 +91,42 @@ async def winrt(fn, *args):
     return await asyncio.to_thread(lambda: asyncio.run(asyncio.wait_for(fn(*args), 3)))
 
 
+HISTORY_KEYS = (
+    "time",
+    "cpu",
+    "gpu",
+    "ram",
+    "gpuTemp",
+    "cpuTemp",
+    "up",
+    "down",
+    "disk",
+    "fps",
+    "vramLoad",
+    "battery",
+    "gpuPower",
+    "fanRpm",
+    "cpuClock",
+    "gpuClock",
+)
+
+
+def merge_hardware(values, hw):
+    # Prefer values read directly from the GPU driver. Fresh external data may
+    # fill in missing readings and replace Windows' nominal CPU frequency.
+    for key in ("local", "values"):
+        extra = hw.get(key) or {}
+        for name, value in extra.items():
+            if values.get(name) is None or name == "cpuClock":
+                values[name] = value
+    if values.get("fans"):
+        values["fanRpm"] = max(f["rpm"] for f in values["fans"])
+    if hw.get("fps") is not None:
+        values["fps"] = hw["fps"]
+    values["ping"] = hw.get("ping")
+    return values
+
+
 class Live:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -105,32 +141,26 @@ class Live:
         self.audio = {}
         self.displays = {}
 
+    async def scan_details(self):
+        # Keep slow drive and process lookups off the two-second sampling loop.
+        previous = time.monotonic()
+        while True:
+            start = time.monotonic()
+            try:
+                await asyncio.to_thread(self.monitor.scan, max(0.01, start - previous))
+                previous = start
+                self.links.providers = self.monitor.running_sensors
+            except Exception:
+                log.exception("PC detail scan failed")
+            await asyncio.sleep(max(1, 6 - (time.monotonic() - start)))
+
     async def collect(self):
         while True:
             start = time.monotonic()
             try:
-                values = await asyncio.to_thread(self.monitor.sample)
-                for name, value in (self.links.hw.get("values") or {}).items():
-                    if values.get(name) is None:
-                        values[name] = value
-                values["ping"] = self.links.hw.get("ping")
-                self.history.append(
-                    {
-                        key: values.get(key)
-                        for key in (
-                            "time",
-                            "cpu",
-                            "gpu",
-                            "ram",
-                            "gpuTemp",
-                            "cpuTemp",
-                            "up",
-                            "down",
-                            "disk",
-                            "fps",
-                        )
-                    }
-                )
+                values = await asyncio.to_thread(self.monitor.sample, False)
+                merge_hardware(values, self.links.hw)
+                self.history.append({key: values.get(key) for key in HISTORY_KEYS})
                 self.values = values
                 self.stamp = time.monotonic()
                 async with self.event:
@@ -171,7 +201,7 @@ def make_app(store, origin, live=None):
     async def lifespan(app):
         tasks = [
             asyncio.create_task(job())
-            for job in (live.collect, live.player, live.links.run)
+            for job in (live.collect, live.scan_details, live.player, live.links.run)
         ]
         try:
             yield
@@ -346,6 +376,7 @@ def make_app(store, origin, live=None):
                     return
                 if live.stamp > sent and time.monotonic() - live.stamp < 6:
                     data = live.snapshot(device, not sent)
+                    data["grants"] = device["grants"]
                     sent = live.stamp
                     await asyncio.wait_for(ws.send_json(data), 4)
                 async with live.event:
@@ -360,7 +391,8 @@ def make_app(store, origin, live=None):
         check(key in POWER)
         fresh()
         nonce = secrets.token_urlsafe(24)
-        challenges[device["id"]] = (key, nonce, time.monotonic() + 20)
+        uid = device["id"]
+        challenges[uid] = (key, nonce, time.monotonic() + 20, store.access_changes[uid])
         return {"nonce": nonce}
 
     @app.post(API + "/actions/{key}")
@@ -381,7 +413,8 @@ def make_app(store, origin, live=None):
                 item
                 and key == item[0]
                 and body.confirm == item[1]
-                and time.monotonic() < item[2],
+                and time.monotonic() < item[2]
+                and item[3] == store.access_changes[uid],
                 "Confirm again on your device",
                 409,
             )

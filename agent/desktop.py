@@ -1,32 +1,291 @@
 """Windows tray and pairing window. No control endpoints for host administration."""
 
 import ctypes
+import json
 import logging
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import tkinter as tk
 import webbrowser
 from logging.handlers import RotatingFileHandler
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import pystray
 import qrcode
 from PIL import Image, ImageTk
 
+from .discovery import current_address, network_keys
 from .host import (
     LOCAL,
+    PORT,
     addresses,
     choose_connection,
     create_server,
+    port_in_use,
+    preference,
     remember_connection,
-    saved_connection,
 )
-from .store import DATA, ROOT, Store
+from .phone_setup import TAILSCALE, CertificateDownload, saved_serve, serve_origin
+from .store import DATA, ROOT, SESSION_SECONDS, Store
 
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
 log = logging.getLogger(__name__)
+ACCESS = {
+    "control": "PC controls & apps",
+    "power": "Sleep, restart & off",
+    "share": "Files, clipboard & screenshots",
+    "integrations": "Connected services",
+}
+
+
+class PermissionEditor(tk.Toplevel):
+    """The selection and original grants belong to this dialog, not the list index."""
+
+    def __init__(self, panel, row):
+        super().__init__(panel.root)
+        self.store = panel.store
+        self.row = row
+        self.title("H.A.L.O.  ·  Edit permissions")
+        self.configure(bg=BG, padx=22, pady=18)
+        self.transient(panel.root)
+        self.resizable(False, False)
+        self.grab_set()
+        tk.Label(
+            self,
+            text=row["name"],
+            font=("Segoe UI Semibold", 15),
+            fg=MINT,
+            bg=BG,
+            wraplength=340,
+        ).pack(anchor="w")
+        stamp = time.strftime("%d %b %Y, %H:%M", time.localtime(row["issued"]))
+        tk.Label(
+            self,
+            text=f"Device {row['id'][-6:].upper()}    ·    Paired {stamp}",
+            font=("Segoe UI", 10),
+            fg=MUTED,
+            bg=BG,
+        ).pack(anchor="w", pady=(2, 12))
+        selected = json.loads(row["grants"])
+        self.grants = {}
+        for key, title in ACCESS.items():
+            flag = tk.BooleanVar(self, value=key in selected)
+            self.grants[key] = flag
+            tk.Checkbutton(
+                self,
+                text=title,
+                variable=flag,
+                bg=BG,
+                fg=FG,
+                selectcolor=PANEL,
+                activebackground=BG,
+                activeforeground=MINT,
+                font=("Segoe UI", 11),
+            ).pack(anchor="w", pady=3)
+        tk.Label(
+            self,
+            text="Monitoring stays on. Clear all boxes for a display that can only monitor this PC.",
+            wraplength=330,
+            justify="left",
+            font=("Segoe UI", 10),
+            fg=MUTED,
+            bg=BG,
+        ).pack(anchor="w", pady=(10, 18))
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x")
+        self.save_button = tk.Button(
+            bar,
+            text="Save permissions",
+            command=self.save,
+            relief="flat",
+            bg=MINT,
+            fg=BG,
+            padx=12,
+            pady=8,
+            font=("Segoe UI Semibold", 10),
+        )
+        self.save_button.pack(side="right")
+        tk.Button(
+            bar,
+            text="Cancel",
+            command=self.destroy,
+            relief="flat",
+            bg=PANEL,
+            fg=FG,
+            padx=12,
+            pady=8,
+            font=("Segoe UI", 10),
+        ).pack(side="left")
+        self.bind("<Escape>", lambda _event: self.destroy())
+
+    def save(self):
+        keys = [key for key, var in self.grants.items() if var.get()]
+        if keys != json.loads(self.row["grants"]):
+            try:
+                if not self.store.update_grants(
+                    self.row["id"], keys, self.row["grants"]
+                ):
+                    messagebox.showwarning(
+                        "Permissions",
+                        "This pairing changed, expired or was removed. Select the device again.",
+                        parent=self,
+                    )
+                    self.destroy()
+                    return
+            except sqlite3.Error:
+                messagebox.showerror(
+                    "Permissions",
+                    "Check the pairing list and retry the change.",
+                    parent=self,
+                )
+                return
+        self.destroy()
+
+
+class PhoneSetup(tk.Toplevel):
+    """Keep the certificate listener scoped to an explicit, temporary dialog."""
+
+    def __init__(self, panel):
+        super().__init__(panel.root)
+        self.download = None
+        self.panel = panel
+        self.title("H.A.L.O.  ·  Set up phone")
+        self.transient(panel.root)
+        self.configure(bg=BG, padx=22, pady=16)
+        self.resizable(False, False)
+        self.grab_set()
+        self.bind("<Escape>", lambda _event: self.destroy())
+
+        def label(text, size=10, color=FG, font="Segoe UI"):
+            item = tk.Label(
+                self,
+                text=text,
+                bg=BG,
+                fg=color,
+                font=(font, size),
+                wraplength=410,
+                justify="left",
+                anchor="w",
+            )
+            item.pack(fill="x", pady=4)
+            return item
+
+        label("1   Scan to get the certificate", 14, MINT, "Segoe UI Semibold")
+        self.tip = label("", 10, MUTED)
+        self.qr = tk.Label(self, bg=BG)
+        self.qr.pack(pady=6)
+        self.timer = label("", 10, MINT)
+        label(
+            "Check the name and SHA-256 fingerprint on your phone before trusting this certificate. Never bypass a browser warning."
+        )
+        self.fingerprint = label("", 10, MUTED, "Consolas")
+        label("2   Enable trust, then open the dock", 13, MINT, "Segoe UI Semibold")
+        label(
+            "iPhone   Install the downloaded profile in Settings, then enable trust in General → About → Certificate Trust Settings."
+        )
+        label(
+            "Android   Use the CA certificate installer in Security settings and select the downloaded file."
+        )
+        label(
+            "Close this window. Scan the dock QR and use New pairing code.", 10, MUTED
+        )
+        controls = tk.Frame(self, bg=BG)
+        controls.pack(fill="x", pady=(8, 0))
+        self.retry = tk.Button(
+            controls,
+            text="Refresh QR",
+            command=lambda: self.start(self.previous),
+            bg=PANEL,
+            fg=FG,
+            relief="flat",
+            padx=12,
+            pady=7,
+        )
+        self.retry.pack(side="left")
+        old = panel.store.folder / "tls" / panel.ip
+        previous = (
+            old
+            if old != panel.ca.parent
+            and all((old / name).is_file() for name in ("server.pem", "private.key"))
+            else None
+        )
+        if previous:
+            tk.Button(
+                controls,
+                text="New phone",
+                command=lambda: self.start(None),
+                bg=PANEL,
+                fg=FG,
+                relief="flat",
+                padx=12,
+                pady=7,
+            ).pack(side="left", padx=10)
+        tk.Button(
+            controls,
+            text="Close",
+            command=self.destroy,
+            bg=MINT,
+            fg=BG,
+            relief="flat",
+            padx=14,
+            pady=7,
+        ).pack(side="right")
+        self.start(previous)
+        self.tick()
+
+    def start(self, previous):
+        if self.download:
+            self.download.close()
+        self.download = None
+        self.previous = previous
+        self.qr.configure(image="")
+        try:
+            self.download = CertificateDownload(self.panel.ip, self.panel.ca, previous)
+        except (OSError, ValueError):
+            self.timer.configure(
+                text="Could not start the download. Check the adapter and retry."
+            )
+            return
+        self.tip.configure(
+            text=(
+                "For a phone that already trusts this PC’s old IP certificate. Choose New phone for first-time setup."
+                if previous
+                else "First-time setup on trusted Wi-Fi only. This temporary HTTP link serves just the public certificate."
+            )
+        )
+        self.image = ImageTk.PhotoImage(
+            qrcode.make(self.download.url)
+            .convert("RGB")
+            .resize((212, 212), Image.Resampling.NEAREST)
+        )
+        self.qr.configure(image=self.image)
+        sha = self.download.fingerprint
+        self.fingerprint.configure(
+            text=f"{self.panel.ca.parent.name}\n{sha[:32]}\n{sha[32:]}"
+        )
+
+    def tick(self):
+        if self.download:
+            left = int(self.download.expires - time.monotonic())
+            if left <= 0 or not self.download.worker.is_alive():
+                self.download.close()
+                self.download = None
+                self.qr.configure(image="")
+                self.timer.configure(
+                    text="Download closed. Use Refresh QR to try again."
+                )
+            else:
+                self.timer.configure(text=f"Download closes in {left}s")
+        self.after(500, self.tick)
+
+    def destroy(self):
+        if self.download:
+            self.download.close()
+            self.download = None
+        super().destroy()
 
 
 class Panel:
@@ -38,8 +297,20 @@ class Panel:
         self.target, self.ip = choose_connection(
             self.store.folder, self.networks, resume_ip, adapter
         )
+        saved_label, _, saved_key = preference(self.store.folder)
+        self.stable = self.target != LOCAL and (
+            resume_ip is not None or bool(saved_key)
+        )
+        self.network_key = None
+        if self.stable:
+            self.network_key = network_keys().get(self.ip) if resume_ip else saved_key
+        self.serve = None if resume_ip else saved_serve(self.store.folder)
+        self.setup_window = None
+        self.follow = tk.BooleanVar(value=True)
         self.next_scan = time.monotonic() + 5
+        self.port_busy = False
         self.url = ""
+        self.sensor_panel = None
         root.title("H.A.L.O.   ·   MT Studio")
         root.configure(bg=BG, padx=22, pady=16)
         root.resizable(False, False)
@@ -71,17 +342,26 @@ class Panel:
         line = tk.Frame(root, bg=BG)
         line.pack(fill="x")
         self.network = ttk.Combobox(
-            line, state="readonly", values=list(self.networks), width=40
+            line, state="readonly", values=[*self.networks, TAILSCALE], width=40
         )
-        self.network.set(self.target)
+        self.network.set(TAILSCALE if self.serve else self.target)
         self.network.pack(side="left", expand=True, fill="x", ipady=4)
         button(line, "Connect", self.connect, True).pack(side="right", padx=(8, 0))
-        self.remember = tk.BooleanVar(
-            value=saved_connection(self.store.folder)[0] != LOCAL
-        )
+        self.remember = tk.BooleanVar(value=saved_label != LOCAL or bool(self.serve))
         tk.Checkbutton(
             root,
-            text="Remember this connection when I press Connect",
+            text="Stable phone link (.local) · Keep pairing when IP changes",
+            variable=self.follow,
+            bg=BG,
+            fg=FG,
+            activebackground=BG,
+            activeforeground=MINT,
+            selectcolor=PANEL,
+            font=("Segoe UI", 10),
+        ).pack(anchor="w", pady=(4, 0))
+        tk.Checkbutton(
+            root,
+            text="Remember this connection at startup",
             variable=self.remember,
             bg=BG,
             fg=FG,
@@ -112,14 +392,7 @@ class Panel:
         self.grants = {}
         grid = tk.Frame(root, bg=BG)
         grid.pack(fill="x", pady=(4, 10))
-        for i, (key, txt) in enumerate(
-            [
-                ("control", "PC controls & apps"),
-                ("power", "Sleep, restart & off"),
-                ("share", "Files, clipboard & screenshots"),
-                ("integrations", "Connected services"),
-            ]
-        ):
+        for i, (key, txt) in enumerate(ACCESS.items()):
             self.grants[key] = tk.BooleanVar(value=i == 0)
             tk.Checkbutton(
                 grid,
@@ -135,15 +408,22 @@ class Panel:
             ).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 8))
         row = tk.Frame(root, bg=BG)
         row.pack(fill="x")
-        self.openbtn = button(row, "Open dashboard", lambda: webbrowser.open(self.url))
+        self.openbtn = button(row, "Open dashboard", self.open_or_setup, True)
         self.openbtn.pack(side="left")
         self.exportbtn = button(row, "Export certificate", self.export)
         self.exportbtn.pack(side="left", padx=8)
         button(row, "Data folder", lambda: os.startfile(DATA)).pack(side="left")
-        label("Paired devices", 10, MUTED).pack(fill="x", pady=(12, 4))
+        devices_line = tk.Frame(root, bg=BG)
+        devices_line.pack(fill="x", pady=(8, 4))
+        label("Paired devices", 10, MUTED, devices_line).pack(side="left")
+        button(devices_line, "Sensors", self.show_sensors).pack(side="right")
+        button(devices_line, "Edit permissions", self.edit_permissions, True).pack(
+            side="right", padx=8
+        )
         self.devices = tk.Listbox(
             root,
-            height=4,
+            exportselection=False,
+            height=3,
             bg=PANEL,
             fg=FG,
             borderwidth=0,
@@ -153,6 +433,8 @@ class Panel:
             selectforeground=BG,
         )
         self.devices.pack(fill="x")
+        self.devices.bind("<Double-Button-1>", lambda _event: self.edit_permissions())
+        self.devices.bind("<Return>", lambda _event: self.edit_permissions())
         self.rows = []
         foot = tk.Frame(root, bg=BG)
         foot.pack(fill="x", pady=(10, 0))
@@ -172,8 +454,137 @@ class Panel:
             ),
         )
         self.tray.run_detached()
+        self.find_address()
         self.start()
         self.tick()
+
+    def show_sensors(self):
+        if self.sensor_panel and self.sensor_panel.winfo_exists():
+            self.sensor_panel.lift()
+            return
+        panel = self.sensor_panel = tk.Toplevel(self.root)
+        panel.title("H.A.L.O.  ·  Sensors")
+        panel.configure(bg=BG, padx=20, pady=18)
+        panel.resizable(False, False)
+        panel.transient(self.root)
+
+        def caption(text, color=FG, size=10):
+            item = tk.Label(
+                panel,
+                text=text,
+                fg=color,
+                bg=BG,
+                wraplength=420,
+                justify="left",
+                anchor="w",
+                font=("Segoe UI", size),
+            )
+            item.pack(fill="x", pady=(0, 8))
+            return item
+
+        caption("Hardware readings", MINT, 15)
+        lines = caption("Waiting for PC readings…")
+        caption(
+            "For CPU temperatures and fan RPM, run a supported LibreHardwareMonitor or Open Hardware Monitor WMI provider on this PC. Only sensors exposed by the hardware can appear.",
+            MUTED,
+        )
+        caption("Game frame rate", MINT, 12)
+        caption(
+            "Choose an updating PresentMon CSV for a single game or a JSON file with an fps number. Readings expire after eight seconds. File paths stay on the PC.",
+            MUTED,
+        )
+        selection = caption("")
+        actions = tk.Frame(panel, bg=BG)
+        actions.pack(fill="x")
+
+        def choose(clear=False):
+            path = (
+                ""
+                if clear
+                else filedialog.askopenfilename(
+                    parent=panel,
+                    title="Select live FPS data",
+                    filetypes=[("Frame data", "*.csv *.json")],
+                )
+            )
+            if not path and not clear:
+                return
+            try:
+                self.store.set_fps_file(path)
+                if self.server:
+                    self.server.config.app.state.live.links.hw.pop("fps", None)
+            except (ValueError, OSError):
+                messagebox.showerror(
+                    "Frame data",
+                    "Could not save that file. Check your selection and config.json.",
+                    parent=panel,
+                )
+
+        for text, command in (
+            ("Choose FPS file", choose),
+            ("Clear file", lambda: choose(True)),
+            ("Done", panel.destroy),
+        ):
+            tk.Button(
+                actions,
+                text=text,
+                command=command,
+                fg=FG,
+                bg=PANEL,
+                relief="flat",
+                font=("Segoe UI Semibold", 10),
+                padx=12,
+                pady=6,
+            ).pack(side="left", padx=(0, 8))
+
+        def update():
+            live = (
+                self.server.config.app.state.live
+                if self.server and self.server.started
+                else None
+            )
+            values = live.values if live and time.monotonic() - live.stamp < 6 else {}
+
+            def reading(key, unit):
+                v = values.get(key)
+                return f"{v:g} {unit}" if v is not None else "Unavailable"
+
+            lines.configure(
+                text="\n".join(
+                    (
+                        values.get("gpuName") or "Graphics",
+                        "GPU   "
+                        + reading("gpuTemp", "°C")
+                        + "     ·     "
+                        + reading("gpuClock", "MHz"),
+                        "CPU   "
+                        + reading("cpuTemp", "°C")
+                        + "     ·     "
+                        + reading("cpuClock", "MHz"),
+                        "Fastest fan   " + reading("fanRpm", "RPM"),
+                        "PC battery   "
+                        + reading("battery", "%")
+                        + "     ·     Game   "
+                        + reading("fps", "FPS"),
+                    )
+                )
+            )
+            selection.configure(
+                text=os.path.basename(self.store.cfg.get("fps_file") or "")
+                or "No FPS file selected"
+            )
+            panel.after(2000, update)
+
+        update()
+
+    def open_or_setup(self):
+        if not self.ca:
+            webbrowser.open(self.url)
+        elif self.server and self.server.started:
+            if self.setup_window and self.setup_window.winfo_exists():
+                self.setup_window.lift()
+            else:
+                self.setup_window = PhoneSetup(self)
 
     def show(self):
         self.root.deiconify()
@@ -184,17 +595,24 @@ class Panel:
             self.store.pending = None
 
     def issue(self):
-        if self.server and self.server.started and self.thread.is_alive():
+        if (
+            self.server
+            and self.server.started
+            and self.thread.is_alive()
+            and not (self.stable and self.server.discovery_error is True)
+        ):
             self.store.issue([key for key, var in self.grants.items() if var.get()])
 
     def export(self):
         if self.ca:
-            dest = DATA / "HALO-Root.cer"
+            dest = self.store.folder / self.ca.name
             shutil.copyfile(self.ca, dest)
-            os.startfile(DATA)
+            os.startfile(self.store.folder)
             messagebox.showinfo(
                 "Phone certificate",
-                "Transfer only HALO-Root.cer to your phone via a trusted channel. Install it, enable trust and scan the QR. Never copy the tls folder.",
+                f"Transfer only {dest.name} to your phone via a trusted channel. "
+                f"Check that the certificate name ends with {self.ca.parent.name}. "
+                "Install it, enable trust and scan the QR. Never copy the tls folder.",
             )
 
     def tick(self):
@@ -206,11 +624,22 @@ class Panel:
                 log.warning("Network list unavailable")
         rows = self.store.devices()
         if self.rows != rows:
+            selection = self.devices.curselection()
+            selected = self.rows[selection[0]]["id"] if selection else None
             self.rows = rows
             self.devices.delete(0, "end")
-            for row in rows:
-                grants = row["grants"].replace('"', "").strip("[]") or "Monitor only"
-                self.devices.insert("end", row["name"] + "    ·    " + grants)
+            for index, row in enumerate(rows):
+                grants = ", ".join(json.loads(row["grants"])) or "Monitor only"
+                if row["issued"] + SESSION_SECONDS <= time.time():
+                    grants = "Expired"
+                self.devices.insert(
+                    "end", f"{row['id'][-6:].upper()}  ·  {row['name']}  ·  {grants}"
+                )
+                if row["id"] == selected:
+                    self.devices.selection_set(index)
+                    self.devices.see(index)
+        if self.thread and not self.thread.is_alive() and self.url:
+            self.stopped()
         pending = self.store.pending
         seconds = int(pending[1] - time.monotonic()) if pending else 0
         if seconds > 0:
@@ -219,12 +648,16 @@ class Panel:
         else:
             self.code.configure(text="— — — —")
             self.expiry.configure(text="Create a code when ready")
-        if self.thread and not self.thread.is_alive():
-            self.status.configure(text="Stopped. Check the address and port 8765.")
-            self.pairbtn.configure(state="disabled")
-            self.openbtn.configure(state="disabled")
-        elif self.server and self.server.started:
+        if self.url and self.server and self.server.started and self.thread.is_alive():
             self.status.configure(text=self.url)
+            if self.stable and self.server.discovery_error is True:
+                self.help.configure(
+                    text="Local name unavailable. Retry Connect or use direct IP."
+                )
+                self.qr.configure(image="", text="Retry", fg=MUTED, width=14, height=7)
+                self.pairbtn.configure(state="disabled")
+            else:
+                self.pairbtn.configure(state="normal")
             live = self.server.config.app.state.live
             active = [
                 live.displays[row["id"]] for row in rows if row["id"] in live.displays
@@ -243,28 +676,91 @@ class Panel:
             self.root.title(heading)
         self.root.after(600, self.tick)
 
+    def stopped(self):
+        if self.setup_window and self.setup_window.winfo_exists():
+            self.setup_window.destroy()
+        # A second copy can fail after the QR has been created. Never leave
+        # codes or links on screen pointing at another process.
+        self.cancel_code()
+        self.url = ""
+        self.port_busy = port_in_use(self.ip)
+        if self.port_busy:
+            self.status.configure(text=f"Port {PORT} is in use. Waiting to reconnect…")
+            self.help.configure(
+                text="Check the tray for another H.A.L.O. and use Stop & quit there."
+            )
+        else:
+            self.status.configure(text="Server stopped. Select Connect to retry.")
+            self.help.configure(
+                text="Check the selected address and the agent log in Data folder."
+            )
+        self.qr.configure(image="", text="Offline", fg=MUTED, width=14, height=7)
+        for btn in (self.pairbtn, self.openbtn, self.exportbtn):
+            btn.configure(state="disabled")
+        self.root.title("H.A.L.O.   ·   Offline")
+
+    def edit_permissions(self):
+        selection = self.devices.curselection()
+        if not selection:
+            messagebox.showinfo(
+                "Permissions", "Select a paired device first.", parent=self.root
+            )
+            return
+        row = self.rows[selection[0]]
+        if row["issued"] + SESSION_SECONDS <= time.time():
+            messagebox.showinfo(
+                "Permissions",
+                "This pairing expired. Create a new pairing code.",
+                parent=self.root,
+            )
+            return
+        return PermissionEditor(self, row)
+
     def revoke(self):
         if self.devices.curselection():
             self.store.revoke(self.rows[self.devices.curselection()[0]]["id"])
 
+    def find_address(self):
+        keys = network_keys() if self.network_key else {}
+        match = current_address(
+            self.target, self.ip, self.network_key, self.networks, keys
+        )
+        if not match:
+            self.online = False
+            return
+        self.online = True
+        if match != (self.target, self.ip):
+            if self.network.get() == self.target:
+                self.network.set(match[0])
+            self.target, self.ip = match
+
     def refresh_networks(self, available):
-        """Follow the chosen adapter only, even when another one takes the same IP."""
+        """Follow DHCP only on the network and adapter confirmed by the user."""
+        previous = self.ip
         if self.networks != available:
             self.networks = available
-            self.network.configure(values=list(available))
-        online = available.get(self.target) == self.ip
-        if not online and self.server:
+            self.network.configure(values=[*available, TAILSCALE])
+        self.find_address()
+        if self.server and (not self.online or previous != self.ip):
             self.stop()
             self.start()
-        elif online and not self.server:
+        elif self.online and self.port_busy:
+            if not port_in_use(self.ip):
+                self.start()
+        elif self.online and not self.server:
             self.start()
 
     def start(self):
+        self.port_busy = False
         self.cancel_code()
-        if self.networks.get(self.target) != self.ip:
+        if not self.online:
             self.server = self.thread = self.ca = None
             self.url = ""
-            self.status.configure(text=f"Waiting for {self.ip}")
+            self.status.configure(
+                text="Waiting for the saved network"
+                if self.stable
+                else f"Waiting for {self.ip}"
+            )
             self.help.configure(
                 text="Reconnect the same adapter or choose another address."
             )
@@ -275,7 +771,12 @@ class Panel:
             self.root.title("H.A.L.O.   ·   Waiting for network")
             return
         try:
-            self.server, self.url, self.ca = create_server(self.store, self.ip)
+            self.server, self.url, self.ca = create_server(
+                self.store,
+                self.ip,
+                stable=self.stable,
+                **({"serve": self.serve} if self.serve else {}),
+            )
         except (ValueError, OSError):
             log.exception("Unable to start on selected address")
             self.server = self.thread = self.ca = None
@@ -284,15 +785,25 @@ class Panel:
             for btn in (self.openbtn, self.exportbtn, self.pairbtn):
                 btn.configure(state="disabled")
             return
-        self.pairbtn.configure(state="normal")
+        self.pairbtn.configure(state="disabled")
         self.exportbtn.configure(state="normal" if self.ca else "disabled")
-        self.openbtn.configure(state="disabled" if self.ca else "normal")
-        self.help.configure(
-            text="Export and trust the certificate before scanning the phone link."
-            if self.ca
-            else "For a phone, select your trusted LAN or VPN address above."
+        self.openbtn.configure(
+            text="Set up phone" if self.ca else "Open dashboard", state="normal"
         )
-        if self.ca:
+        if self.serve:
+            text = "Tailscale Serve · Scan the dock QR on your private network."
+        elif self.stable:
+            text = "Choose Set up phone once, then scan this QR to open the dock."
+            if not self.network_key:
+                text = (
+                    "After a network change, select the adapter again. Keep this link."
+                )
+        elif self.ca:
+            text = "Direct IP link. Enable Stable phone link and Connect to switch."
+        else:
+            text = "For a phone, select your trusted LAN or VPN address above."
+        self.help.configure(text=text)
+        if self.ca or self.serve:
             image = (
                 qrcode.make(self.url)
                 .convert("RGB")
@@ -309,31 +820,66 @@ class Panel:
     def connect(self):
         label = self.network.get()
         available = addresses()
+        serve = None
+        if label == TAILSCALE:
+            address = simpledialog.askstring(
+                "Private HTTPS with Tailscale",
+                "Sign in to the same private Tailscale network on both devices.\n"
+                "On the PC, run the following command once in PowerShell\n\n"
+                "tailscale serve --bg --https=8765 http://127.0.0.1:8765\n\n"
+                "Use private Serve only. Never enable public Funnel.\n"
+                "Enter the HTTPS link printed by Serve, including its port.",
+                initialvalue=self.serve or "",
+                parent=self.root,
+            )
+            if address is None:
+                return
+            try:
+                serve = serve_origin(address)
+            except ValueError as e:
+                messagebox.showerror("Tailscale Serve", str(e), parent=self.root)
+                return
+            label = LOCAL
         if label not in available:
             self.refresh_networks(available)
             messagebox.showinfo("Connection", "Choose an active address from the list.")
             return
-        if label != LOCAL and not messagebox.askokcancel(
-            "Phone access",
-            "Allow paired devices on this trusted LAN or VPN? A new address requires a new certificate and pairing."
-            + (
-                " This adapter and address will also be used at startup."
-                if self.remember.get()
-                else ""
-            ),
-        ):
+        stable = label != LOCAL and self.follow.get()
+        key = network_keys().get(available[label]) if stable else None
+        if stable and self.remember.get() and not key:
+            messagebox.showinfo(
+                "Connection",
+                "Windows could not identify this network. Clear Remember to connect for this session.",
+            )
             return
+        if label != LOCAL:
+            prompt = (
+                "Use a stable .local link on this trusted network? "
+                "Install its certificate and pair once. IP changes on the same network keep the link."
+                if stable
+                else "Use a direct IP link on this trusted network? A changed IP needs a different certificate and pairing."
+            )
+            if self.remember.get():
+                prompt += " Reconnect at startup on the selected network."
+            if not messagebox.askokcancel("Phone access", prompt):
+                return
         self.stop()
         self.networks = available
-        self.network.configure(values=list(available))
+        self.network.configure(values=[*available, TAILSCALE])
         self.target, self.ip = label, available[label]
+        self.stable, self.network_key, self.serve = stable, key, serve
+        self.find_address()
         self.start()
         if self.server:
             try:
                 remember_connection(
-                    self.store.folder, label if self.remember.get() else LOCAL, self.ip
+                    self.store.folder,
+                    label if self.remember.get() else LOCAL,
+                    self.ip,
+                    self.network_key,
+                    self.serve if self.remember.get() else None,
                 )
-                if label == LOCAL:
+                if label == LOCAL and not self.serve:
                     self.remember.set(False)
             except OSError:
                 messagebox.showwarning(
@@ -341,6 +887,8 @@ class Panel:
                 )
 
     def stop(self):
+        if self.setup_window and self.setup_window.winfo_exists():
+            self.setup_window.destroy()
         if self.server:
             self.server.should_exit = True
             self.thread.join(5)

@@ -2,15 +2,22 @@
 
 import gc
 import json
+import socket
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from agent import VERSION, desktop
+from agent.discovery import current_address, phone_name
 from agent.host import (
     LOCAL,
     certificates,
     choose_connection,
+    port_in_use,
+    preference,
     remember_connection,
     saved_connection,
 )
@@ -20,6 +27,38 @@ LOCAL_ONLY = (LOCAL, "127.0.0.1")
 IP = "192.168.20.5"
 ETH = ("Ethernet    " + IP, IP)
 WIFI = ("Wi-Fi    " + IP, IP)
+KEY = "a" * 32 + ":" + "b" * 32
+NEW = ("Ethernet    192.168.20.18", "192.168.20.18")
+
+
+def test_address_change_keeps_the_selected_adapter_and_network():
+    online = dict([LOCAL_ONLY, NEW])
+    assert current_address(*ETH, KEY, online, {NEW[1]: KEY}) == NEW
+    assert current_address(*ETH, KEY, online, {NEW[1]: "different"}) is None
+    assert current_address(*ETH, KEY, dict([WIFI]), {IP: KEY}) is None
+    assert current_address(*ETH, KEY, dict([ETH]), {IP: "hotspot"}) is None
+    assert current_address(*ETH, KEY, online, {}) is None
+    assert current_address(*ETH, None, online, {}) is None
+    online.update({"Ethernet    192.168.20.20": "192.168.20.20"})
+    assert (
+        current_address(*ETH, KEY, online, {ip: KEY for ip in online.values()}) is None
+    )
+
+
+def test_hostname_is_local_persistent_and_validated(tmp_path):
+    name = phone_name(tmp_path)
+    assert name == phone_name(tmp_path) and name.endswith(".local")
+    ca = certificates(tmp_path, name)[0]
+    saved = ca.read_bytes()
+    remember_connection(tmp_path, *ETH, KEY)
+    assert preference(tmp_path) == (*ETH, KEY)
+    assert certificates(tmp_path, phone_name(tmp_path))[0].read_bytes() == saved
+    (tmp_path / "phone-name.txt").write_text("outside.example")
+    assert saved_connection(tmp_path) == LOCAL_ONLY
+    with pytest.raises(ValueError):
+        phone_name(tmp_path)
+    with pytest.raises(ValueError):
+        certificates(tmp_path, "../other")
 
 
 def test_version_matches_release():
@@ -47,7 +86,139 @@ def test_remember_is_opt_in_and_validated(tmp_path):
         assert saved_connection(tmp_path) == LOCAL_ONLY
 
 
-def test_panel_waits_for_original_adapter(tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def tk_app():
+    # Tk expects one interpreter on the UI thread. Give each test its own window.
+    app = desktop.tk.Tk()
+    app.withdraw()
+    yield app
+    app.destroy()
+    del app
+    gc.collect()
+
+
+def test_phone_setup_dialog_switches_links_and_stops_on_close(tmp_path, tk_app):
+    ip = "127.0.0.1"
+    certificates(tmp_path, ip)
+    panel = SimpleNamespace(
+        root=tk_app,
+        ip=ip,
+        store=Store(tmp_path),
+        ca=certificates(tmp_path, phone_name(tmp_path))[0],
+    )
+    dialog = desktop.PhoneSetup(panel)
+    dialog.withdraw()
+    try:
+        old = dialog.download
+        assert old.url.startswith("https://")
+        assert panel.ca.parent.name in dialog.fingerprint.cget("text")
+        dialog.start(None)
+        assert not old.worker.is_alive()
+        fresh = dialog.download
+        assert fresh.url.startswith("http://")
+        assert fresh.fingerprint == old.fingerprint
+        assert fresh.path != old.path
+    finally:
+        dialog.destroy()
+    assert not fresh.worker.is_alive()
+
+
+def test_panel_recovers_after_dhcp_and_restart(tmp_path, monkeypatch, tk_app):
+    store = Store(tmp_path)
+    hostname = phone_name(tmp_path)
+    root_cert = certificates(tmp_path, hostname)[0]
+    remember_connection(tmp_path, *ETH, KEY)
+    online = dict([LOCAL_ONLY, NEW])
+    keys = {NEW[1]: KEY}
+    monkeypatch.setattr(desktop, "addresses", lambda: online)
+    monkeypatch.setattr(desktop, "network_keys", lambda: keys)
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    workers = []
+
+    def start(_store, ip, stable=False):
+        assert stable
+        server = Mock(started=True, discovery_error=False)
+        stop = threading.Event()
+        server.run = lambda: stop.wait(8)
+        workers.append((ip, stop))
+        return server, f"https://{hostname}:8765", root_cert
+
+    monkeypatch.setattr(desktop, "create_server", start)
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    try:
+        panel = desktop.Panel(root)
+        assert panel.ip == NEW[1] and panel.target == NEW[0]
+        assert panel.network.get() == NEW[0] and panel.remember.get()
+        url = panel.url
+        panel.issue()
+        assert store.pending
+        workers[-1][1].set()
+        keys[IP] = KEY
+        panel.refresh_networks(dict([LOCAL_ONLY, ETH]))
+        assert panel.ip == IP and panel.url == url and panel.ca == root_cert
+        assert not store.pending
+        workers[-1][1].set()
+        keys[IP] = "other network"
+        panel.refresh_networks(dict([LOCAL_ONLY, ETH]))
+        assert not panel.server and not panel.url
+        keys[IP] = KEY
+        panel.refresh_networks(dict([LOCAL_ONLY, ETH]))
+        assert panel.url == url
+        assert [ip for ip, _ in workers] == [NEW[1], IP, IP]
+    finally:
+        for _, stop in workers:
+            stop.set()
+        root.destroy()
+    del panel, root
+    gc.collect()
+
+
+def test_editor_saves_only_selected_row_and_cancel_does_nothing(
+    tmp_path, monkeypatch, tk_app
+):
+    store = Store(tmp_path)
+    one = store.add("iPhone", ["control"])
+    two = store.add("iPhone", ["power"])
+    monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY]))
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    try:
+        panel = desktop.Panel(root, IP, "Ethernet")
+        index = next(
+            i
+            for i, row in enumerate(panel.rows)
+            if row["id"] == store.device(one)["id"]
+        )
+        panel.devices.selection_set(index)
+        dialog = panel.edit_permissions()
+        assert dialog.grants["control"].get()
+        dialog.grants["power"].set(True)
+        dialog.destroy()
+        assert store.device(one)["grants"] == ["control"]
+        dialog = panel.edit_permissions()
+        dialog.grants["control"].set(False)
+        dialog.grants["integrations"].set(True)
+        dialog.save_button.invoke()
+        panel.tick()
+        assert store.device(one)["grants"] == ["integrations"]
+        assert store.device(two)["grants"] == ["power"]
+        assert panel.devices.curselection() == (index,)
+        dialog = panel.edit_permissions()
+        dialog.grants["integrations"].set(False)
+        dialog.save_button.invoke()
+        assert store.device(one)["grants"] == []
+        assert panel.grants["control"].get() and not panel.grants["integrations"].get()
+    finally:
+        root.destroy()
+    del dialog, panel, root
+    gc.collect()
+
+
+def test_panel_waits_for_original_adapter(tmp_path, monkeypatch, tk_app):
     store = Store(tmp_path)
     ca = certificates(tmp_path, IP)[0]
     before = ca.read_bytes()
@@ -61,16 +232,20 @@ def test_panel_waits_for_original_adapter(tmp_path, monkeypatch):
     server.run = lambda: stop.wait(2)
     start = Mock(return_value=(server, f"https://{IP}:8765", ca))
     monkeypatch.setattr(desktop, "create_server", start)
-    root = desktop.tk.Tk()
+    root = desktop.tk.Toplevel(tk_app)
     root.withdraw()
     try:
         panel = desktop.Panel(root, IP, "Ethernet")
         assert not start.called
+        panel.show_sensors()
+        panel.sensor_panel.withdraw()
+        assert panel.sensor_panel.winfo_exists()
+        panel.sensor_panel.destroy()
         assert "Waiting" in panel.status.cget("text")
         assert panel.pairbtn.cget("state") == "disabled"
         assert not panel.qr.cget("image")
         panel.refresh_networks(online)
-        start.assert_called_once_with(store, IP)
+        start.assert_called_once_with(store, IP, stable=True)
         assert panel.qr.cget("image")
         panel.issue()
         assert store.pending
@@ -88,5 +263,58 @@ def test_panel_waits_for_original_adapter(tmp_path, monkeypatch):
         stop.set()
         root.destroy()
     # Finalize Tcl variables on this thread before the transport test starts a worker.
+    del panel, root
+    gc.collect()
+
+
+def test_port_conflict_recovers_pairing_on_same_adapter(tmp_path, monkeypatch, tk_app):
+    """A failed second window should recover when the first listener exits."""
+    store = Store(tmp_path)
+    ca = certificates(tmp_path, IP)[0]
+    online = dict([LOCAL_ONLY, ETH])
+    monkeypatch.setattr(desktop, "addresses", lambda: online)
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    monkeypatch.setattr(
+        desktop, "port_in_use", lambda ip: port_in_use("127.0.0.1", port)
+    )
+    blocked = Mock(started=False)
+    ready = Mock(started=True)
+    quit_server = threading.Event()
+    ready.run = lambda: quit_server.wait(5)
+    url = f"https://{IP}:8765"
+    create = Mock(side_effect=[(blocked, url, ca), (ready, url, ca)])
+    monkeypatch.setattr(desktop, "create_server", create)
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    try:
+        panel = desktop.Panel(root, IP, "Ethernet")
+        panel.thread.join(1)
+        panel.tick()
+        assert "in use" in panel.status.cget("text")
+        assert panel.pairbtn.cget("state") == "disabled"
+        assert not panel.qr.cget("image")
+        panel.issue()
+        assert store.pending is None
+        panel.refresh_networks(online)
+        assert create.call_count == 1
+        listener.close()
+        panel.refresh_networks(online)
+        panel.tick()
+        assert create.call_count == 2
+        assert panel.status.cget("text") == url
+        assert panel.qr.cget("image")
+        assert panel.pairbtn.cget("state") == "normal"
+        panel.pairbtn.invoke()
+        assert store.pending and len(store.pending[0]) == 8
+        assert store.redeem(store.pending[0], "Test display")
+    finally:
+        quit_server.set()
+        listener.close()
+        root.destroy()
     del panel, root
     gc.collect()

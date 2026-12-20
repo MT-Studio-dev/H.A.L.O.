@@ -13,7 +13,19 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
-import { API, fmt, labels, message, profiles, request, type Metric, type Macro } from './model'
+import {
+  API,
+  fmt,
+  labels,
+  units,
+  sensorGroups,
+  sensorHelp,
+  message,
+  profiles,
+  request,
+  type Metric,
+  type Macro,
+} from './model'
 import { Box, Media, Volume, Quick, Spark, useDock } from './ui'
 
 export function MonitorPage({ metric }: { metric: Metric }) {
@@ -22,60 +34,116 @@ export function MonitorPage({ metric }: { metric: Metric }) {
   const [sort, by] = useState<'ram' | 'cpu'>('cpu')
   const [range, setRange] = useState(180)
   if (!d) return <p>Waiting for PC data…</p>
-  const values = history.slice(-range),
-    last = values.at(-1)?.time || 0
-  const nums = values.map((p) => p[key]).filter((n): n is number => n != null)
-  const unit = ['down', 'up'].includes(key)
-    ? ' Mbps'
-    : key.endsWith('Temp')
-      ? ' °C'
-      : key === 'fps'
-        ? ' fps'
-        : '%'
+  const last = history.at(-1)?.time || 0
+  const values = history.slice(-range).filter((v) => v.time >= last - range * 2000)
+  const nums = values.map((p) => p[key]).filter((n): n is number => n != null && Number.isFinite(n))
+  const group = sensorGroups[0].includes(key) ? 0 : 1
+  const avg = nums.reduce((sum, v) => sum + v, 0) / nums.length
+  const batteryTime = d.batteryMinutes
+  const elapsed = Math.max(0, Math.round((last - (values[0]?.time || last)) / 1000))
   return (
     <div className="columns">
       <Box
         title="Performance"
         extra={
-          <select aria-label="History length" value={range} onChange={(e) => setRange(+e.target.value)}>
+          <select
+            aria-label="History length"
+            value={range}
+            onChange={(e) => setRange(+e.target.value)}
+          >
             <option value={30}>1 minute</option>
             <option value={180}>6 minutes</option>
           </select>
         }
       >
+        <div className="metricGroups" role="group" aria-label="Readings">
+          {['Performance', 'Sensors'].map((name, i) => (
+            <button
+              key={name}
+              aria-pressed={group === i}
+              onClick={() => choose(sensorGroups[i][0])}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
         <div className="grid3">
-          {Object.entries(labels).map(([id, label]) => (
+          {sensorGroups[group].map((id) => (
             <button
               key={id}
+              aria-label={labels[id]}
               aria-pressed={id === key}
               className="stat"
-              onClick={() => choose(id as Metric)}
+              onClick={() => choose(id)}
             >
-              {label}
+              {labels[id]}
               <b>
-                {fmt(d[id as Metric], 1)}
-                {d[id as Metric] != null &&
-                  (id.includes('Temp') ? '°' : ['down', 'up', 'fps'].includes(id) ? '' : '%')}
+                {fmt(d[id], ['MHz', 'rpm'].includes(units[id]) ? 0 : 1)}
+                {d[id] != null && <span className="statUnit">{units[id]}</span>}
               </b>
             </button>
           ))}
         </div>
         <div className="line">
           <strong>{labels[key]}</strong>
-          <small>
-            {nums.length
-              ? fmt(Math.min(...nums), 1) + ' – ' + fmt(Math.max(...nums), 1) + unit
-              : 'Sensor unavailable'}
-          </small>
+          <small>{d[key] == null ? 'Sensor unavailable' : fmt(d[key], 1) + ' ' + units[key]}</small>
         </div>
+        {d[key] == null && (
+          <small className="sensorHelp">
+            {sensorHelp[key] || 'Waiting for the PC to report this reading.'}
+          </small>
+        )}
         <div className="chart">
           <Spark id={key} full limit={range} />
         </div>
         <div className="line">
-          <small>{Math.round((last - values[0]?.time) / 1000) || 0}s ago</small>
+          <small>
+            {elapsed >= 60 ? Math.floor(elapsed / 60) + 'm ' + (elapsed % 60) + 's' : elapsed + 's'}{' '}
+            ago
+          </small>
           <small>Latest sample</small>
         </div>
+        {nums.length > 0 && (
+          <div className="rangeStats">
+            {[
+              ['Low', Math.min(...nums)],
+              ['Average', avg],
+              ['Peak', Math.max(...nums)],
+            ].map(([name, val]) => (
+              <div key={name}>
+                <small>{name}</small>
+                <b>{fmt(Number(val), 1)}</b>
+              </div>
+            ))}
+          </div>
+        )}
+        {key === 'fanRpm' && d.fanRpm != null && <small>Fastest reported fan · rpm</small>}
+        {key === 'cpuClock' && (
+          <small>
+            Clock speed reported by Windows or your sensor provider. Windows can return the base
+            clock.
+          </small>
+        )}
       </Box>
+      {d.battery != null && (
+        <Box title="PC battery" extra={<strong className="ok">{fmt(d.battery)}%</strong>}>
+          <progress aria-label="PC battery level" max="100" value={d.battery} />
+          <small>
+            {d.plugged
+              ? 'Connected to power'
+              : d.plugged === false
+                ? 'On battery'
+                : 'Power source unknown'}
+            {d.plugged === false && batteryTime != null
+              ? ' · About ' +
+                Math.floor(batteryTime / 60) +
+                'h ' +
+                (batteryTime % 60) +
+                'm remaining'
+              : ''}
+          </small>
+        </Box>
+      )}
       <Box title="Hardware">
         <div className="line">
           CPU · {d.cores.length} threads <b>{fmt(d.cpuClock)} MHz</b>
@@ -97,7 +165,7 @@ export function MonitorPage({ metric }: { metric: Metric }) {
           Available<b>{d.ramFree} GB</b>
         </div>
         <div className="line">
-          CPU temperature<b>{fmt(d.cpuTemp)} °C</b>
+          CPU temperature<b>{d.cpuTemp == null ? 'Unavailable' : fmt(d.cpuTemp) + ' °C'}</b>
         </div>
         <h4>{d.gpuName || 'Graphics'}</h4>
         <div className="line">
@@ -113,7 +181,10 @@ export function MonitorPage({ metric }: { metric: Metric }) {
           GPU temperature<b>{fmt(d.gpuTemp)} °C</b>
         </div>
         <div className="line">
-          GPU fan<b>{fmt(d.gpuFan)}%</b>
+          GPU power<b>{d.gpuPower == null ? 'Unavailable' : fmt(d.gpuPower, 1) + ' W'}</b>
+        </div>
+        <div className="line">
+          GPU fan<b>{d.gpuFan == null ? 'Unavailable' : fmt(d.gpuFan) + '%'}</b>
         </div>
         {d.fans?.map((f, i) => (
           <div className="line" key={i}>
@@ -322,12 +393,14 @@ export function Macros() {
 export function Control() {
   const { s, data, run, info, can, open, select, ask, notice } = useDock()
   const power = async (key: string) => {
+    const expires = Date.now() + 20000
     try {
       const { nonce } = await request<{ nonce: string }>('/prepare/' + key, {})
       ask(
         key === 'shutdown' ? 'Shut down' : key[0].toUpperCase() + key.slice(1),
         () => run(key, null, nonce),
-        'Save your work first. This will disconnect ' + data?.host + '. Confirm within 20 seconds.',
+        'Save your work first. This will disconnect ' + data?.host + '.',
+        expires,
       )
     } catch (e) {
       notice(message(e))
@@ -376,7 +449,7 @@ export function Control() {
           ))}
         </div>
         {!info.device.grants.includes('control') && (
-          <small>Pair with PC controls to enable these buttons.</small>
+          <small>On Windows, select this device → Edit permissions → PC controls &amp; apps.</small>
         )}
       </Box>
       <Box title="Now playing">
@@ -396,7 +469,9 @@ export function Control() {
             {m.name}
           </button>
         ))}
-        {!s.macros.length && <p>Group app launches, volume and output changes under a single button.</p>}
+        {!s.macros.length && (
+          <p>Group app launches, volume and output changes under a single button.</p>
+        )}
       </Box>
       <Box title="Sharing">
         <button disabled={!can('share')} onClick={() => open('Sharing')}>
@@ -404,7 +479,9 @@ export function Control() {
           Files, clipboard & screenshots
         </button>
         {!info.device.grants.includes('share') && (
-          <p>Enable sharing on the PC when creating a new pairing code.</p>
+          <p>
+            On Windows, select this device → Edit permissions → Files, clipboard &amp; screenshots.
+          </p>
         )}
       </Box>
       <Box title="Power">
@@ -425,7 +502,7 @@ export function Control() {
         <small>
           {info.device.grants.includes('power')
             ? 'Confirmation required for each action.'
-            : 'Power access is off for this device.'}
+            : 'Enable power access in Edit permissions on Windows.'}
         </small>
         {info.wake.map((n) => (
           <button key={n} disabled={!can('integrations')} onClick={() => run('wake', n)}>
@@ -437,7 +514,8 @@ export function Control() {
         <Box title="OBS Studio">
           {(['record', 'stream'] as const).map((k) => {
             const current = data?.links?.obs?.[k === 'record' ? 'recording' : 'streaming']
-            const text = (current ? 'Stop ' : 'Start ') + (k === 'record' ? 'recording' : 'streaming')
+            const text =
+              (current ? 'Stop ' : 'Start ') + (k === 'record' ? 'recording' : 'streaming')
             return (
               <button
                 key={k}
@@ -542,7 +620,8 @@ export function Sharing() {
         onClick={() =>
           ask(
             'Capture PC screen',
-            () => send(async () => setShot(URL.createObjectURL(await request<Blob>('/capture', {})))),
+            () =>
+              send(async () => setShot(URL.createObjectURL(await request<Blob>('/capture', {})))),
             'This will capture all connected displays.',
           )
         }
@@ -590,7 +669,12 @@ export function Sharing() {
       </button>
       {!disabled &&
         files.map((f) => (
-          <a className="link" key={f} download href={API + '/download?name=' + encodeURIComponent(f)}>
+          <a
+            className="link"
+            key={f}
+            download
+            href={API + '/download?name=' + encodeURIComponent(f)}
+          >
             {f}
           </a>
         ))}

@@ -2,41 +2,16 @@
 
 import asyncio
 import logging
-import re
 import time
 from urllib.parse import quote
 
 import httpx
 from wakeonlan import send_magic_packet
 
+from .sensors import frame_rate, hardware, local_hardware
 from .weather import Coordinates, Forecasts
 
 log = logging.getLogger(__name__)
-
-
-def hardware(node, branch="", result=None):
-    if result is None:
-        result = {"fans": []}
-    label = node.get("Text", "")
-    branch = branch + "/" + label.lower()
-    match = re.search(r"-?\d+(?:[.,]\d+)?", str(node.get("Value", "")))
-    if match:
-        number = float(match[0].replace(",", "."))
-        if "temperatures" in branch and (
-            "cpu package" in branch or "cpu core" in branch or "tctl" in branch
-        ):
-            result["cpuTemp"] = max(number, result.get("cpuTemp", 0))
-        elif "temperatures" in branch and "gpu core" in branch:
-            result["gpuTemp"] = number
-        elif "/fans/" in branch:
-            result["fans"].append({"name": label, "rpm": number})
-        elif "load" in branch and ("gpu core" in branch or "gpu d3d 3d" in branch):
-            result["gpu"] = number
-        elif "frame rate" in branch or label.lower() == "fps":
-            result["fps"] = number
-    for child in node.get("Children", []):
-        hardware(child, branch, result)
-    return result
 
 
 def obs(cfg, action):
@@ -69,6 +44,7 @@ class Integrations:
         self.cfg = cfg
         self.data = {"services": {}, "sensors": {}, "home": {}}
         self.hw = {}
+        self.providers = frozenset()
         self.forecasts = Forecasts()
         self.place = None
         if cfg.get("weather"):
@@ -201,6 +177,18 @@ class Integrations:
                     response = await http.get(cfg["hardware_url"])
                     return hardware(response.raise_for_status().json())
 
+                async def local_sensors():
+                    if self.providers:
+                        return await asyncio.to_thread(local_hardware, self.providers)
+                    return {}
+
+                async def fps():
+                    file = cfg.get("fps_file")
+                    if not file:
+                        return None
+                    value = await asyncio.to_thread(frame_rate, file)
+                    return value if file == cfg.get("fps_file") else None
+
                 async def latency():
                     start = time.monotonic()
                     _, writer = await asyncio.open_connection(*cfg["ping_host"])
@@ -227,6 +215,8 @@ class Integrations:
                         jobs.append(poll(key, self.data, func, delay))
                 if self.place:
                     jobs.append(poll("weather", self.data, weather, 300))
+                jobs.append(poll("local", self.hw, local_sensors, 6))
+                jobs.append(poll("fps", self.hw, fps, 2))
                 if cfg.get("hardware_url"):
                     jobs.append(poll("values", self.hw, sensors, 3))
                 if cfg.get("ping_host"):

@@ -8,7 +8,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from agent import windows
 from agent.host import certificates
-from agent.integrations import hardware
+from agent.sensors import hardware
 from agent.server import API, make_app
 from agent.store import GRANTS, Store
 from agent.telemetry import Monitor
@@ -133,6 +133,47 @@ def test_live_revoke(dock):
             stream.receive_json()
     assert client.get(API + "/status").status_code == 401
     assert not fake.called
+
+
+def test_edit_grants_updates_live_pairing_without_changing_cookie(dock):
+    store, client, fake = dock
+    pair(store, client, ["control", "power"])
+    before = client.get(API + "/status").json()["device"]
+    cookie = client.cookies["__Host-halo"]
+    other = store.add("Other", ["share"])
+    nonce = client.post(API + "/prepare/restart", json={}).json()["nonce"]
+    with client.websocket_connect(WS_URL) as stream:
+        assert stream.receive_json()["grants"] == ["control", "power"]
+        row = next(d for d in store.devices() if d["id"] == before["id"])
+        assert store.update_grants(row["id"], ["integrations"], row["grants"])
+        assert not store.update_grants(row["id"], ["share"], row["grants"])
+        with pytest.raises(ValueError):
+            store.update_grants(row["id"], ["unknown"], row["grants"])
+        assert (
+            client.post(API + "/actions/volume", json={"value": 20}).status_code == 403
+        )
+        assert client.post(API + "/prepare/restart", json={}).status_code == 403
+        assert client.get(API + "/files").status_code == 403
+        packet = stream.receive_json()
+        assert packet["grants"] == ["integrations"] and "links" in packet
+        current = client.get(API + "/status").json()
+        assert not current["apps"] and current["device"]["grants"] == ["integrations"]
+        row = next(d for d in store.devices() if d["id"] == before["id"])
+        assert store.update_grants(row["id"], ["power", "share"], row["grants"])
+        assert client.get(API + "/files").is_success
+        assert (
+            client.post(API + "/actions/restart", json={"confirm": nonce}).status_code
+            == 409
+        )
+        assert not fake.called
+        assert "links" not in stream.receive_json()
+    after = client.get(API + "/status").json()["device"]
+    assert client.cookies["__Host-halo"] == cookie
+    assert (before["id"], before["expires"]) == (after["id"], after["expires"])
+    assert store.device(other)["grants"] == ["share"]
+    assert Store(store.folder).device(cookie)["grants"] == ["power", "share"]
+    store.revoke(after["id"])
+    assert not store.update_grants(after["id"], [], row["grants"])
 
 
 def test_actions(dock):

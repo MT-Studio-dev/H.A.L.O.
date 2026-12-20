@@ -38,7 +38,7 @@ $report = Get-Item -LiteralPath (Join-Path $release "halo-check.json")
 if ($report.LastWriteTime -lt $started) { throw "Runtime report is missing" }
 $result = Get-Content -LiteralPath $report.FullName -Raw | ConvertFrom-Json
 if ($result.error -or $result.version -ne $version -or $result.page -ne 200) { throw "Inspect halo-check.json" }
-foreach ($key in @("started","protected","paired","revoked","telemetry","ca")) {
+foreach ($key in @("started","protected","paired","revoked","telemetry","sensors","stable","permissions","ca")) {
     if (!$result.$key) { throw "Failed check $key" }
 }
 $checksums = foreach ($name in $files) {

@@ -16,12 +16,14 @@ import {
   Wind,
   ChevronRight,
   MapPin,
+  LocateFixed,
   Search,
   RefreshCw,
   CloudOff,
 } from 'lucide-react'
-import { request, fmt, message, type Place, type Info, type Settings } from './model'
+import { request, fmt, message, type Place, type Info, type Save, type Settings } from './model'
 import { useDock } from './ui'
+import { usePhonePlace } from './location'
 import './weather.css'
 
 type Condition = { code: number | null; day?: boolean }
@@ -48,9 +50,17 @@ type Forecast = Condition & {
   air: { aqi: number | null; pm: number | null; time: string } | null
 }
 
-export function useForecast(info: Info | null, s: Settings, live: boolean, now: Date) {
+export function useForecast(
+  info: Info | null,
+  s: Settings,
+  live: boolean,
+  now: Date,
+  update: Save,
+) {
   const access = !!info?.device.grants.includes('integrations')
-  const place = access ? s.place || info?.weatherPlace : null
+  const phone = usePhonePlace(access ? info?.device.id : undefined, live, s, update)
+  const fallback = access ? s.place || info?.weatherPlace : null
+  const place = phone.place || fallback
   const key = place ? [info?.device.id, place.lat, place.lon].join('/') : ''
   const [result, setResult] = useState<{ key: string; weather: Forecast } | null>(null)
   const [error, setError] = useState(''),
@@ -94,7 +104,17 @@ export function useForecast(info: Info | null, s: Settings, live: boolean, now: 
   const current = matched && now.getTime() - matched.fetched < 3600000 ? matched : null
   const stale =
     !!current && (!live || !!error || !!current.stale || now.getTime() - current.fetched > 1200000)
-  return { access, place, current, stale, error, loading, retry: () => reload((n) => n + 1) }
+  return {
+    access,
+    place,
+    current,
+    stale,
+    error,
+    loading,
+    phone,
+    fallback,
+    retry: () => reload((n) => n + 1),
+  }
 }
 
 function condition({ code: c, day = true }: Condition) {
@@ -107,14 +127,17 @@ function condition({ code: c, day = true }: Condition) {
   if (c != null && ((c >= 71 && c <= 77) || c === 85 || c === 86))
     return { icon: CloudSnow, text: 'Snow' }
   if (c != null && c >= 95) return { icon: CloudLightning, text: 'Thunderstorms' }
-  if (c != null && c >= 61 && c <= 82) return { icon: CloudRain, text: c >= 80 ? 'Showers' : 'Rain' }
+  if (c != null && c >= 61 && c <= 82)
+    return { icon: CloudRain, text: c >= 80 ? 'Showers' : 'Rain' }
   return { icon: Cloud, text: 'Conditions unavailable' }
 }
 
 function degrees(value: number | null, fahrenheit: boolean, unit = false) {
   if (value == null) return '—'
   return (
-    Math.round(fahrenheit ? (value * 9) / 5 + 32 : value) + '°' + (unit ? (fahrenheit ? 'F' : 'C') : '')
+    Math.round(fahrenheit ? (value * 9) / 5 + 32 : value) +
+    '°' +
+    (unit ? (fahrenheit ? 'F' : 'C') : '')
   )
 }
 function clock(time: string | null, h24: boolean) {
@@ -151,7 +174,13 @@ export function WeatherLine({ standby = false }: { standby?: boolean }) {
 }
 
 function Picker({ done }: { done: () => void }) {
-  const { update, info, live, s } = useDock()
+  const {
+    update,
+    info,
+    live,
+    s,
+    forecast: { phone },
+  } = useDock()
   const [query, edit] = useState(''),
     [results, setResults] = useState<Place[]>([])
   const [busy, setBusy] = useState(false),
@@ -187,7 +216,8 @@ function Picker({ done }: { done: () => void }) {
           />
         </label>
         <small>
-          Open-Meteo receives the search and the selected town’s coordinates. Your phone stays off GPS.
+          Open-Meteo receives the city search and selected coordinates. Choosing a city turns off
+          automatic location.
         </small>
         <button className="primary" disabled={!live || busy || query.trim().length < 2}>
           <Search />
@@ -200,6 +230,7 @@ function Picker({ done }: { done: () => void }) {
           className="option"
           key={city.lat + ',' + city.lon}
           onClick={() => {
+            phone.stop()
             update({ place: city, showWeather: true })
             done()
           }}
@@ -214,6 +245,7 @@ function Picker({ done }: { done: () => void }) {
       {s.place && (
         <button
           onClick={() => {
+            phone.stop()
             update({ place: null })
             done()
           }}
@@ -227,13 +259,16 @@ function Picker({ done }: { done: () => void }) {
 }
 export function WeatherPanel() {
   const {
-    forecast: { place, current: w, access, stale, loading, error, retry },
+    forecast: { place, current: w, access, stale, loading, error, retry, phone, fallback },
     s,
     update,
     live,
   } = useDock()
   const [search, show] = useState(false)
-  if (!access) return <p>Pair with Connected services enabled on the PC to see weather.</p>
+  if (!access)
+    return (
+      <p>For weather, select this device on Windows → Edit permissions → Connected services.</p>
+    )
   if (search) return <Picker done={() => show(false)} />
   const { icon: Icon, text } = w ? condition(w) : { icon: CloudOff, text: 'Unavailable' }
   const temp = (n: number | null) => degrees(n, s.fahrenheit)
@@ -241,7 +276,11 @@ export function WeatherPanel() {
   return (
     <div className="wxPanel stack">
       <div className="row spread">
-        <button className="wxLocation" onClick={() => show(true)} aria-label="Change weather location">
+        <button
+          className="wxLocation"
+          onClick={() => show(true)}
+          aria-label="Change weather location"
+        >
           <MapPin />
           <span>
             {place?.name || 'Choose a city'}
@@ -257,6 +296,42 @@ export function WeatherPanel() {
           {s.fahrenheit ? '°F' : '°C'}
         </button>
       </div>
+      <div className="locationMode">
+        <button
+          className={phone.enabled ? 'ok' : ''}
+          disabled={!live || phone.locating}
+          onClick={phone.locate}
+        >
+          <LocateFixed />
+          {phone.locating
+            ? 'Finding location…'
+            : phone.enabled
+              ? 'Update location'
+              : 'Use current location'}
+        </button>
+        {(phone.enabled || phone.locating) && (
+          <button onClick={phone.stop}>{phone.locating ? 'Cancel' : 'Stop using location'}</button>
+        )}
+      </div>
+      {phone.issue && (
+        <small role="status" className="warn">
+          {phone.issue}
+          {fallback ? ' Showing ' + fallback.name + '.' : ''}
+        </small>
+      )}
+      {!phone.enabled && (
+        <small>
+          Optional. While H.A.L.O. is open, your PC and Open-Meteo receive coordinates rounded to
+          two decimal places every 15 minutes.
+        </small>
+      )}
+      {phone.enabled && (
+        <small>
+          {s.showWeather
+            ? 'Location updates every 15 minutes while the dock is open.'
+            : 'Location paused while dock weather is hidden.'}
+        </small>
+      )}
       {place && !w && (
         <p role="status">
           {loading
@@ -315,7 +390,9 @@ export function WeatherPanel() {
                 <div key={day.date}>
                   <b>
                     {i
-                      ? new Date(day.date + 'T12:00:00').toLocaleDateString('en', { weekday: 'short' })
+                      ? new Date(day.date + 'T12:00:00').toLocaleDateString('en', {
+                          weekday: 'short',
+                        })
                       : 'Today'}
                   </b>
                   <D aria-label={label} />

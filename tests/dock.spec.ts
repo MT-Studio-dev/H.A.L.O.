@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
 test('pair, rotate, use all themes, open tabs and confirm controls', async ({ page }, testInfo) => {
   const errors: string[] = []
@@ -33,6 +35,7 @@ test('pair, rotate, use all themes, open tabs and confirm controls', async ({ pa
     [667, 375],
     [740, 320],
     [390, 744],
+    [390, 797],
     [320, 568],
     [844, 390],
     [390, 844],
@@ -185,4 +188,166 @@ test('a silent stream times out and returning from offline opens one new stream'
   await expect(mute).toBeEnabled()
   expect(streams).toBe(3)
   expect(commands).toBe(0)
+})
+
+test('desk layout respects iPhone safe areas, sensor cards and power expiry', async ({
+  page,
+}, testInfo) => {
+  const by = (name: string) => page.getByRole('button', { name, exact: true })
+  const requests: string[] = []
+  page.on('request', (r) => {
+    if (r.url().includes('/actions/')) requests.push(r.url())
+  })
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await by('Pair display').click()
+  await expect(by('Weather forecast')).toContainText('20°', { timeout: 12000 })
+  await page.evaluate(() => document.fonts.ready)
+  const checkFit = async (w: number, h: number) => {
+    await page.setViewportSize({ width: w, height: h })
+    await page.evaluate((portrait) => {
+      const style = document.querySelector<HTMLElement>('.halo')!.style
+      style.setProperty('--top', portrait ? '47px' : '4px')
+      style.setProperty('--bottom', portrait ? '34px' : '21px')
+      style.setProperty('--gutter', portrait ? '16px' : '47px')
+    }, w < h)
+    await page.waitForTimeout(350)
+    expect(
+      await page.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            '.frame,.content,.dock,.clockPane,.tile,.digits,.quick button,nav,.wxLine,.level',
+          ),
+        ]
+          .filter((e) => e.scrollHeight > e.clientHeight + 3 || e.scrollWidth > e.clientWidth + 3)
+          .map((e) => e.className),
+      ),
+    ).toEqual([])
+  }
+  for (const [w, h] of [
+    [390, 797],
+    [390, 844],
+    [844, 390],
+    [390, 797],
+  ])
+    await checkFit(w, h)
+  await by('Monitor').click()
+  await by('Sensors').click()
+  await by('VRAM').click()
+  await expect(page.getByText('Average', { exact: true })).toBeVisible({ timeout: 12000 })
+  await page.screenshot({ scale: 'css', path: testInfo.outputPath('hardware.png') })
+  await by('Performance').click()
+  await by('FPS').click()
+  await expect(page.locator('.sensorHelp')).toContainText('PresentMon')
+  await by('Settings').click()
+  await by('Edit portrait widgets').click()
+  await by('Hide').first().click()
+  await page.getByLabel('Add a widget').selectOption('battery')
+  await expect(page.locator('.layoutPreview')).toContainText('PC battery')
+  await page.screenshot({ scale: 'css', path: testInfo.outputPath('layout.png') })
+  await by('Close').click()
+  await by('Dock').click()
+  await expect(page.locator('.tiles')).toContainText('PC battery')
+  await checkFit(390, 797)
+  await checkFit(844, 390)
+  await expect(page.locator('.tiles')).not.toContainText('PC battery')
+  await by('Settings').click()
+  await by('Edit landscape widgets').click()
+  await by('Copy from portrait').click()
+  await by('Close').click()
+  await by('Dock').click()
+  await expect(page.locator('.tiles')).toContainText('PC battery')
+  await checkFit(844, 390)
+  await by('Control').click()
+  await by('Restart').click()
+  await expect(page.getByText(/Confirm within/)).toBeVisible()
+  await expect(by('Confirm')).toBeDisabled({ timeout: 24000 })
+  await expect(page.getByText(/Confirmation expired/)).toBeVisible()
+  await by('Cancel').click()
+  expect(requests).toEqual([])
+})
+
+test('a live permission change refreshes the dock without another code', async ({ page }) => {
+  const by = (name: string) => page.getByRole('button', { name, exact: true })
+  const name = 'Access-' + randomBytes(6).toString('hex')
+  const setDesktopAccess = (state: 'monitor' | 'weather') =>
+    writeFileSync('test-results/' + name + '.txt', state)
+  let codes = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/v1/pair')) codes++
+  })
+  await page.goto('/')
+  await page.getByLabel('Device name').fill(name)
+  await page.getByLabel('One-time code').fill('12345678')
+  await by('Pair display').click()
+  await expect(by('Mute')).toBeEnabled({ timeout: 12000 })
+  await expect(by('Weather forecast')).toBeVisible()
+  setDesktopAccess('monitor')
+  await expect(by('Mute')).toBeDisabled({ timeout: 12000 })
+  await expect(by('Weather forecast')).toHaveCount(0)
+  await page.locator('.host').click()
+  await expect(page.getByText(/Device [A-F0-9]{6}/)).toBeVisible()
+  await expect(page.getByText('Off', { exact: true })).toHaveCount(4)
+  setDesktopAccess('weather')
+  await expect(page.getByText('On', { exact: true })).toHaveCount(2, { timeout: 12000 })
+  await by('Close').click()
+  await expect(by('Mute')).toBeEnabled()
+  await expect(by('Weather forecast')).toBeVisible()
+  expect(codes).toBe(1)
+})
+
+test('phone weather is opt-in, rounded, refreshable and reversible', async ({ page, context }) => {
+  await context.setGeolocation({ latitude: 19.076543, longitude: 72.872468 })
+  await context.grantPermissions(['geolocation'])
+  const by = (name: string) => page.getByRole('button', { name, exact: true })
+  const requests: { lat: number; lon: number }[] = []
+  page.on('request', (r) => {
+    if (r.url().endsWith('/weather/forecast')) requests.push(r.postDataJSON())
+  })
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await by('Pair display').click()
+  await expect(by('Weather forecast')).toContainText('Bengaluru', { timeout: 12000 })
+  await by('Weather forecast').click()
+  expect(requests.every((r) => r.lat === 12.97 && r.lon === 77.59)).toBeTruthy()
+  await by('Use current location').click()
+  await expect(by('Change weather location')).toContainText('Near me')
+  await expect.poll(() => requests.at(-1)).toEqual({ lat: 19.08, lon: 72.87 })
+  await expect(page.locator('.wxHours>div')).toHaveCount(6)
+  expect(await page.evaluate(() => localStorage.getItem('halo-settings'))).not.toMatch(
+    /19\.07|19\.08|72\.87/,
+  )
+  await page.reload()
+  await expect(by('Weather forecast')).toContainText('Near me', { timeout: 12000 })
+  await by('Weather forecast').click()
+  await context.setGeolocation({ latitude: 28.612345, longitude: 77.224567 })
+  await by('Update location').click()
+  await expect.poll(() => requests.at(-1), { timeout: 16000 }).toEqual({ lat: 28.61, lon: 77.22 })
+  await by('Stop using location').click()
+  await expect(by('Change weather location')).toContainText('Bengaluru')
+  await page.reload()
+  await expect(by('Weather forecast')).toContainText('Bengaluru')
+})
+
+test('location denial keeps the configured city', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (_ok: unknown, fail: (e: { code: number }) => void) =>
+          fail({ code: 1 }),
+      },
+    })
+  })
+  const by = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await by('Pair display').click()
+  await by('Weather forecast').click()
+  await by('Use current location').click()
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Location permission is off' }),
+  ).toContainText('Showing Bengaluru')
+  await expect(by('Change weather location')).toContainText('Bengaluru')
+  await expect(page.locator('.wxDays>div')).toHaveCount(5)
 })

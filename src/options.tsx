@@ -19,6 +19,8 @@ import {
   defaultLayout,
   labels,
   measures,
+  fmt,
+  units,
   request,
   themes,
   type Theme,
@@ -319,6 +321,8 @@ function Connection() {
       </div>
       <small>
         {location.host}
+        {location.hostname.endsWith('.local') && ' · Stable link'}
+        {location.hostname.endsWith('.ts.net') && ' · Tailscale Serve'}
         {version && ' · H.A.L.O. ' + version}
       </small>
       <div className="connectionStats">
@@ -358,8 +362,11 @@ function Connection() {
       </div>
       {!live && (
         <small role="status">
-          Check the Windows app for the matching address. If it changed, open the new QR and pair
-          there.
+          {location.hostname.endsWith('.ts.net')
+            ? 'Check that both devices are signed in to Tailscale and Serve is running on your PC.'
+            : location.hostname.endsWith('.local')
+              ? 'Keep this link. Check that H.A.L.O. is running on the same network, then reconnect.'
+              : 'Check the address shown in the Windows app. Enable Stable phone link there to keep your pairing across IP changes.'}
         </small>
       )}
       {live && error && (
@@ -395,7 +402,24 @@ export function Devices() {
     <div className="stack">
       <Connection />
       <h3>{info.device.name}</h3>
-      <p>Monitoring{info.device.grants.map((k) => ' · ' + k).join('')}</p>
+      <small>Device {info.device.id.slice(-6).toUpperCase()} · Monitoring is always on</small>
+      {[
+        ['control', 'PC controls & apps'],
+        ['power', 'Sleep, restart & off'],
+        ['share', 'Files, clipboard & screenshots'],
+        ['integrations', 'Connected services'],
+      ].map(([key, label]) => {
+        const allowed = info.device.grants.includes(key)
+        return (
+          <div className="line" key={key}>
+            <span>{label}</span>
+            <b className={allowed ? 'ok' : ''}>{allowed ? 'On' : 'Off'}</b>
+          </div>
+        )
+      })}
+      <small>
+        To change access, select this device in H.A.L.O. on Windows and choose Edit permissions.
+      </small>
       <h3>Other PCs</h3>
       <small>
         Pair each PC separately. Open the saved link to switch to another PC on the LAN or private
@@ -424,7 +448,7 @@ export function Devices() {
       <input
         type="url"
         aria-label="PC address"
-        placeholder="https://192.168.1.20:8765"
+        placeholder="https://halo-1234abcd.local:8765"
         value={url}
         onChange={(e) => setUrl(e.target.value)}
       />
@@ -449,7 +473,8 @@ export function Devices() {
 }
 
 export function LayoutEditor() {
-  const { s, layout, layoutKey, update, land } = useDock()
+  const { s, layout, layoutKey, update, land, data } = useDock()
+  const other = s.profile + (land ? 'Portrait' : 'Landscape')
   const save = (v: typeof layout) => update({ layouts: { ...s.layouts, [layoutKey]: v } })
   function move(i: number, j: number) {
     const next = [...layout]
@@ -462,6 +487,14 @@ export function LayoutEditor() {
       <p>
         {s.profile} · {land ? 'Landscape' : 'Portrait'} · {used}/4 spaces
       </p>
+      <div className="layoutPreview" aria-label="Widget preview">
+        {layout.map(({ id, wide }) => (
+          <div key={id} className={wide || layout.length === 1 ? 'double' : ''}>
+            <span>{labels[id]}</span>
+            <b>{data?.[id] != null ? fmt(data[id]) + ' ' + units[id] : 'Unavailable'}</b>
+          </div>
+        ))}
+      </div>
       {layout.map(({ id, wide }, i) => (
         <div key={id} className="editor">
           <span>{labels[id]}</span>
@@ -510,6 +543,9 @@ export function LayoutEditor() {
             ))}
         </select>
       </label>
+      <button onClick={() => save(s.layouts[other] || defaultLayout(s.profile))}>
+        Copy from {land ? 'portrait' : 'landscape'}
+      </button>
       <button onClick={() => save(defaultLayout(s.profile))}>Reset this layout</button>
     </div>
   )

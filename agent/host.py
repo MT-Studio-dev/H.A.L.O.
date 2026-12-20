@@ -4,6 +4,7 @@ import argparse
 import datetime as dt
 import ipaddress
 import json
+import re
 import socket
 
 import psutil
@@ -13,10 +14,26 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from .discovery import NAME, PhoneServer, phone_name
+from .phone_setup import serve_origin
 from .server import make_app
 from .store import GRANTS, Store
 
 LOCAL = "This PC only"
+PORT = 8765
+
+
+def port_in_use(ip, port=PORT):
+    """Check for an existing local listener without connecting to it."""
+    try:
+        return any(
+            entry.status == psutil.CONN_LISTEN
+            and entry.laddr.port == port
+            and entry.laddr.ip in (ip, "0.0.0.0")
+            for entry in psutil.net_connections(kind="tcp4")
+        )
+    except (psutil.Error, OSError):
+        return False
 
 
 def lan_address(ip):
@@ -44,31 +61,47 @@ def addresses():
     return result
 
 
-def saved_connection(folder):
-    """Restore only a previously confirmed adapter/address with a known certificate."""
+def preference(folder):
+    """Existing numeric links stay usable until the user chooses a stable link."""
     try:
         pref = json.loads((folder / "connection.json").read_text(encoding="utf-8"))
         label, ip = pref["label"], pref["ip"]
+        name = pref.get("hostname")
+        key = pref.get("network")
+        if name is not None:
+            if not NAME.fullmatch(name) or not re.fullmatch(
+                r"[a-f0-9]{32}:[a-f0-9]{32}", key
+            ):
+                raise ValueError("Missing network identity")
+            if (folder / "phone-name.txt").read_text(encoding="ascii").strip() != name:
+                raise ValueError("Phone link changed")
         if (
             isinstance(label, str)
             and isinstance(ip, str)
             and lan_address(ip)
             and label.endswith("    " + ip)
-            and (folder / "tls" / ip / "HALO-Root.cer").is_file()
+            and (folder / "tls" / (name or ip) / "HALO-Root.cer").is_file()
         ):
-            return label, ip
+            return label, ip, key if name else None
     except (ValueError, KeyError, TypeError, OSError):
         pass
-    return LOCAL, "127.0.0.1"
+    return LOCAL, "127.0.0.1", None
 
 
-def remember_connection(folder, label, ip):
+def saved_connection(folder):
+    return preference(folder)[:2]
+
+
+def remember_connection(folder, label, ip, network=None, serve=None):
     path = folder / "connection.json"
-    if label == LOCAL:
+    if label == LOCAL and not serve:
         path.unlink(missing_ok=True)
     else:
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps({"label": label, "ip": ip}), encoding="utf-8")
+        data = {"serve": serve_origin(serve)} if serve else {"label": label, "ip": ip}
+        if network:
+            data.update(hostname=phone_name(folder), network=network)
+        temp.write_text(json.dumps(data), encoding="utf-8")
         temp.replace(path)
 
 
@@ -88,7 +121,9 @@ def choose_connection(folder, networks, resume_ip=None, adapter=None):
 
 
 def certificates(folder, address):
-    base = folder / "tls" / str(ipaddress.IPv4Address(address))
+    dns = bool(NAME.fullmatch(address))
+    identity = address if dns else str(ipaddress.IPv4Address(address))
+    base = folder / "tls" / identity
     base.mkdir(exist_ok=True, parents=True)
     ca, crt, key = base / "HALO-Root.cer", base / "server.pem", base / "private.key"
     now = dt.datetime.now(dt.UTC)
@@ -136,7 +171,11 @@ def certificates(folder, address):
         builder(subject(address), issuer, private.public_key(), False)
         .add_extension(
             x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address(address))]
+                [
+                    x509.DNSName(address)
+                    if dns
+                    else x509.IPAddress(ipaddress.ip_address(address))
+                ]
             ),
             False,
         )
@@ -159,40 +198,49 @@ def certificates(folder, address):
     return ca, crt, key
 
 
-def create_server(store, ip, port=8765):
+def create_server(store, ip, port=PORT, *, stable=False, serve=None):
     if ip not in addresses().values():
         raise ValueError("Select an available private or VPN address")
+    if serve and (ip != "127.0.0.1" or stable):
+        raise ValueError("Managed HTTPS requires a loopback-only listener")
+    hostname = phone_name(store.folder) if stable and ip != "127.0.0.1" else None
     ssl = {}
     ca = None
     if ip != "127.0.0.1":
-        ca, crt, key = certificates(store.folder, ip)
+        ca, crt, key = certificates(store.folder, hostname or ip)
         ssl = {"ssl_certfile": str(crt), "ssl_keyfile": str(key)}
-    url = ("https" if ssl else "http") + f"://{ip}:{port}"
-    server = uvicorn.Server(
-        uvicorn.Config(
-            make_app(store, url),
-            host=ip,
-            port=port,
-            proxy_headers=False,
-            access_log=False,
-            log_config=None,
-            ws="websockets-sansio",
-            ws_max_size=1024,
-            timeout_graceful_shutdown=3,
-            **ssl,
-        )
+    url = (
+        serve_origin(serve)
+        if serve
+        else ("https" if ssl else "http") + f"://{hostname or ip}:{port}"
     )
+    config = uvicorn.Config(
+        make_app(store, url),
+        host=ip,
+        port=port,
+        proxy_headers=False,
+        access_log=False,
+        log_config=None,
+        ws="websockets-sansio",
+        ws_max_size=1024,
+        timeout_graceful_shutdown=3,
+        **ssl,
+    )
+    server = PhoneServer(config, hostname) if hostname else uvicorn.Server(config)
     return server, url, ca
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--ip", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument(
+        "--stable", action="store_true", help="Advertise a stable .local address"
+    )
     parser.add_argument("--grant", choices=GRANTS, nargs="*", default=["control"])
     args = parser.parse_args()
     store = Store()
-    server, url, ca = create_server(store, args.ip, args.port)
+    server, url, ca = create_server(store, args.ip, args.port, stable=args.stable)
     print(url, flush=True)
     if ca:
         print("Transfer only this public certificate to the phone:", ca)

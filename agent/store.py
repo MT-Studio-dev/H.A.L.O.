@@ -39,6 +39,7 @@ class Store:
         self.cfg = prepare(folder)
         self.lock = threading.Lock()
         self.pending = None
+        self.access_changes = defaultdict(int)
         self.attempts = defaultdict(deque)
         self.db = folder / "halo.db"
         self.sql(
@@ -47,6 +48,28 @@ class Store:
         self.sql(
             "CREATE TABLE IF NOT EXISTS audit (stamp INTEGER, device TEXT, action TEXT, result TEXT)"
         )
+
+    def set_fps_file(self, file):
+        """Change only the local file selected in the Windows panel."""
+        path = self.folder / "config.json"
+        if file:
+            choice = Path(file)
+            if (
+                not choice.is_absolute()
+                or choice.suffix.lower() not in (".json", ".csv")
+                or not choice.is_file()
+            ):
+                raise ValueError("Choose an existing CSV or JSON file.")
+        with self.lock:
+            settings = json.loads(path.read_text(encoding="utf-8-sig"))
+            settings["fps_file"] = file
+            tmp = path.with_suffix(".fps.tmp")
+            tmp.write_text(
+                json.dumps(settings, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+            self.cfg["fps_file"] = file
 
     def sql(self, query, *params):
         with closing(sqlite3.connect(self.db)) as db, db:
@@ -113,6 +136,26 @@ class Store:
         return self.sql(
             "SELECT id,name,grants,issued FROM devices ORDER BY issued DESC"
         )
+
+    def update_grants(self, uid, grants, previous):
+        """Change one existing pairing from the Windows UI without extending it."""
+        if any(key not in GRANTS for key in grants):
+            raise ValueError("Unknown permission")
+        selected = [key for key in GRANTS if key in grants]
+        # Compare the original grants too. Another open editor may be stale.
+        with self.lock:
+            changed = self.sql(
+                "UPDATE devices SET grants=? WHERE id=? AND grants=? AND issued>? RETURNING name",
+                json.dumps(selected),
+                uid,
+                previous,
+                time.time() - SESSION_SECONDS,
+            )
+            if not changed:
+                return False
+            self.access_changes[uid] += 1
+        self.audit(changed[0], "permissions", ", ".join(selected) or "monitor only")
+        return True
 
     def revoke(self, uid):
         self.sql("DELETE FROM devices WHERE id=?", uid)

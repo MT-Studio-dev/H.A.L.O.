@@ -11,6 +11,10 @@ import {
   ArrowUp,
   Thermometer,
   Gauge,
+  BatteryMedium,
+  Fan,
+  Zap,
+  CircuitBoard,
   Volume2,
   VolumeX,
   SkipBack,
@@ -31,6 +35,7 @@ import {
   fmt,
   minutes,
   labels,
+  units,
   profiles,
   type Info,
   type Data,
@@ -61,7 +66,7 @@ type Context = {
   open: (p: Panel) => void
   can: (permission: string) => boolean
   run: (key: string, value?: unknown, confirm?: string) => Promise<boolean>
-  ask: (action: string, fn: () => void, detail?: string) => void
+  ask: (action: string, fn: () => void, detail?: string, expires?: number) => void
   layout: Layout
   layoutKey: string
   select: (p: Profile) => void
@@ -80,6 +85,12 @@ const icons: Record<Metric, LucideIcon> = {
   fps: Gauge,
   down: ArrowDown,
   up: ArrowUp,
+  battery: BatteryMedium,
+  fanRpm: Fan,
+  gpuPower: Zap,
+  vramLoad: CircuitBoard,
+  cpuClock: Cpu,
+  gpuClock: Gpu,
 }
 export const pIcons = {
   Overview: Monitor,
@@ -213,18 +224,31 @@ export function Spark({
   limit?: number
 }) {
   const { history } = useDock()
-  const points = history.slice(full ? -limit : -32)
-  const nums = points.map((p) => p[id]).filter((x): x is number => x != null)
-  if (nums.length < 2) return <div className="noSpark">{full ? 'Waiting for more readings' : ''}</div>
-  const max = Math.max(...nums, ['down', 'up', 'fps'].includes(id) ? 1 : 100)
-  const coords = points
-    .map((p, i) =>
-      p[id] == null
-        ? ''
-        : ((i * 300) / (points.length - 1)).toFixed(1) + ',' + (46 - (p[id]! / max) * 42).toFixed(1),
+  const end = history.at(-1)?.time || 0
+  const points = history.slice(-limit).filter((p) => p.time >= end - limit * 2000)
+  const nums = points.map((p) => p[id]).filter((x): x is number => x != null && Number.isFinite(x))
+  if (nums.length < 2)
+    return (
+      <div className="noSpark">
+        {full ? (nums.length ? 'Collecting readings…' : 'No readings in this range') : ''}
+      </div>
     )
-    .filter(Boolean)
-    .join(' ')
+  const max = Math.max(...nums, ['%', '°C'].includes(units[id]) ? 100 : 1)
+  const start = points[0].time
+  const segments: { x: number; y: number }[][] = []
+  let prev = 0
+  for (const p of points) {
+    const v = p[id]
+    if (v == null || !Number.isFinite(v)) {
+      prev = 0
+      continue
+    }
+    if (!prev || p.time - prev > 6000 || p.time < prev) segments.push([])
+    const x = Math.round((3000 * (p.time - start)) / Math.max(1, end - start)) / 10
+    const y = Math.round(10 * (46 - (v / max) * 42)) / 10
+    segments.at(-1)!.push({ x, y })
+    prev = p.time
+  }
   return (
     <svg
       viewBox="0 0 300 50"
@@ -232,19 +256,40 @@ export function Spark({
       preserveAspectRatio="none"
       role="img"
       aria-label={
-        labels[id] + ' trend, ' + fmt(Math.min(...nums), 1) + ' to ' + fmt(Math.max(...nums), 1)
+        labels[id] +
+        ' trend, ' +
+        fmt(Math.min(...nums), 1) +
+        ' to ' +
+        fmt(Math.max(...nums), 1) +
+        ' ' +
+        units[id]
       }
     >
-      <polygon points={'0,50 ' + coords + ' 300,50'} opacity=".085" fill="currentColor" />
-      <polyline
-        points={coords}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={full ? 2 : 1.6}
-        vectorEffect="non-scaling-stroke"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
+      {segments.map((segment, i) => {
+        const coords = segment.map((p) => p.x + ',' + p.y).join(' ')
+        const first = segment[0],
+          last = segment.at(-1)!
+        if (segment.length === 1)
+          return <circle key={i} cx={first.x} cy={first.y} r={1.8} fill="currentColor" />
+        return (
+          <g key={i}>
+            <polygon
+              points={first.x + ',50 ' + coords + ' ' + last.x + ',50'}
+              opacity=".085"
+              fill="currentColor"
+            />
+            <polyline
+              points={coords}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={full ? 2 : 1.6}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          </g>
+        )
+      })}
     </svg>
   )
 }
@@ -260,17 +305,17 @@ export function Tile({
   const { data, s } = useDock(),
     value = data?.[id],
     Icon = icons[id]
-  const unit = ['down', 'up'].includes(id)
-    ? 'Mb/s'
-    : id.includes('Temp')
-      ? '°C'
-      : id === 'fps'
-        ? ''
-        : '%'
+  const clock = units[id] === 'MHz'
+  const unit = clock ? 'GHz' : id === 'fps' ? '' : units[id]
+  const reading =
+    clock && value != null ? fmt(value / 1000, 2) : fmt(value, unit === 'Mbps' ? 1 : 0)
   return (
     <button
       className={
         'tile ' + (wide ? 'wide' : '') + (unit === '°C' && Number(value) >= s.alert ? ' hot' : '')
+      }
+      aria-label={
+        labels[id] + (value == null ? ' unavailable. View details' : ' ' + reading + ' ' + unit)
       }
       onClick={onClick}
     >
@@ -279,7 +324,7 @@ export function Tile({
         {labels[id]}
       </span>
       <span className="value">
-        {fmt(value, unit === 'Mb/s' ? 1 : 0)}
+        {reading}
         <small>{value != null ? unit : ''}</small>
       </span>
       {value != null && (
@@ -444,7 +489,7 @@ export function Health() {
   const { data, info } = useDock(),
     links = data?.links
   if (!info.device.grants.includes('integrations'))
-    return <p>Pair with Connected services enabled to view integrations.</p>
+    return <p>On Windows, select this device → Edit permissions → Connected services.</p>
   return (
     <div className="stack">
       {Object.entries(links?.services || {}).map(([name, d]) => (

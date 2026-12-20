@@ -20,6 +20,7 @@ def check():
             os.environ["HALO_DATA"] = folder
             from agent import VERSION
             from agent.desktop import Panel, tk
+            from agent.discovery import network_keys, phone_name
             from agent.host import certificates
             from agent.windows import outputs
 
@@ -45,10 +46,15 @@ def check():
                         results["protected"] = (
                             client.get("/api/v1/connection").status_code == 401
                         )
+                        for grant in panel.grants.values():
+                            grant.set(False)
+                        panel.pairbtn.invoke()
+                        if not panel.store.pending:
+                            raise RuntimeError("New pairing code button is unavailable")
                         client.post(
                             "/api/v1/pair",
                             json={
-                                "code": panel.store.issue([]),
+                                "code": panel.store.pending[0],
                                 "name": "Temporary display",
                             },
                         ).raise_for_status()
@@ -60,9 +66,26 @@ def check():
                             connection["version"] == VERSION
                             and connection["sampleAgeMs"] is not None
                         )
+                        panel.tick()
+                        panel.devices.selection_set(0)
+                        editor = panel.edit_permissions()
+                        editor.grants["integrations"].set(True)
+                        editor.save_button.invoke()
+                        changed = client.get("/api/v1/status").raise_for_status().json()
+                        results["permissions"] = changed["device"]["grants"] == [
+                            "integrations"
+                        ]
                         client.post("/api/v1/forget", json={}).raise_for_status()
                         results["revoked"] = not panel.store.devices()
+                    panel.show_sensors()
+                    panel.sensor_panel.withdraw()
+                    name = phone_name(Path(folder))
+                    first = certificates(Path(folder), name)[0].read_bytes()
                     results.update(
+                        stable=name == phone_name(Path(folder))
+                        and first == certificates(Path(folder), name)[0].read_bytes()
+                        and isinstance(network_keys(), dict),
+                        sensors=bool(panel.sensor_panel.winfo_exists()),
                         started=panel.server.started,
                         telemetry=bool(live.values),
                         sound=bool(live.audio),
