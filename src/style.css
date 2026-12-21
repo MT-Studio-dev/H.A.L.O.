@@ -821,6 +821,41 @@ nav button[aria-current] {
   font-size: clamp(42px, 9vmin, 72px);
   font-weight: 500;
 }
+.service summary {
+  min-height: 44px;
+  gap: 6px;
+}
+.service summary::before {
+  content: '›';
+  color: var(--soft);
+  font-size: 18px;
+}
+.service[open] summary::before {
+  transform: rotate(90deg);
+}
+.service summary span {
+  flex: 1;
+}
+.service small {
+  display: block;
+}
+.checkHistory {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 3px;
+  margin: 6px 0 10px;
+}
+.checkHistory i {
+  height: 16px;
+  background: var(--accent);
+  border-radius: 3px;
+}
+.checkHistory .warn {
+  background: #d39932;
+}
+.checkHistory .down {
+  background: #e35e56;
+}
 .taskRow label {
   flex: 1;
   min-width: 0;

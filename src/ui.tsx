@@ -492,14 +492,35 @@ export function Health() {
     return <p>On Windows, select this device → Edit permissions → Connected services.</p>
   return (
     <div className="stack">
-      {Object.entries(links?.services || {}).map(([name, d]) => (
-        <div key={name} className="line">
-          <span>{name}</span>
-          <b className={d && d.code < 400 ? 'ok' : 'warn'}>
-            {d ? d.code + ' · ' + d.ms + ' ms' : 'Offline'}
-          </b>
-        </div>
-      ))}
+      {Object.entries(links?.services || {}).map(([name, d]) => {
+        const history = links?.serviceHistory?.[name] || []
+        const latest = history[history.length - 1]
+        const healthy = history.filter((x) => x === 'up').length
+        const failed = history.filter((x) => x === 'down').length
+        return (
+          <details key={name} className="service">
+            <summary className="line">
+              <span>{name}</span>
+              <b className={latest === 'up' || (!latest && d && d.code < 300) ? 'ok' : 'warn'}>
+                {d ? (d.status ? d.status + ' · ' : '') + d.code + ' · ' + d.ms + ' ms' : 'Offline'}
+              </b>
+            </summary>
+            {history.length > 0 && (
+              <>
+                <div className="checkHistory" aria-hidden="true">
+                  {history.map((x, i) => (
+                    <i className={x} key={i} />
+                  ))}
+                </div>
+                <small>
+                  {healthy} healthy · {history.length - healthy - failed} warnings · {failed} failed
+                </small>
+                <small>Latest checks · newest on the right</small>
+              </>
+            )}
+          </details>
+        )
+      })}
       {links?.github ? (
         <>
           <div className="line">

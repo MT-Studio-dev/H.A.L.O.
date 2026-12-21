@@ -101,6 +101,8 @@ Select **Data folder** to open `%LOCALAPPDATA%\MT Studio\HALO`. The configuratio
 
 Open **Services** in the Windows agent. Enter a service name and the URL of a trusted read-only endpoint. For example, if Kitna is running on your PC and exposes a health route, enter its name and actual health URL. Select **Add or update** for each service, then **Save services**. Select a row to edit it or remove it. The agent checks HTTP endpoints every 15 seconds. Redirects are reported without following them. A failed check appears as offline.
 
+Tap a service on the dock to review its last 20 checks in this session. Redirects count as warnings. Changing the service list or repository clears the history. Name a service **Kitna** or **Kitna API** to interpret a JSON health response (up to 16 KiB). A top-level `status` such as `"ok"`, `"degraded"` or `"unhealthy"`, or a boolean `healthy` or `ok`, maps to a fixed status label. Other JSON shows Unknown. A regular HTTP endpoint still shows its code and latency. Only the status label, timing, code and recent results reach the phone.
+
 Enter a GitHub repository as **owner/repository** to show stars, open items and recent activity. Leave the field blank to disable it. Repository checks run every five minutes. A previously configured token stays in the local configuration. To switch repositories with a token, update both together in the configuration file while the app is closed.
 
 The dock updates automatically. Devices with **Connected services** access can see names, response codes, latency and repository activity in **Tools → Developer**. Endpoint URLs and API tokens stay on the PC. Keep credentials out of names and URLs.

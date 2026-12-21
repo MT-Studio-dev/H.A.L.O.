@@ -164,7 +164,8 @@ export type CalendarEvent = {
 }
 export type Links = {
   agenda?: { events: CalendarEvent[]; more: boolean; until: string } | null
-  services: Record<string, { ms: number; code: number } | null>
+  services: Record<string, { ms: number; code: number; status?: string } | null>
+  serviceHistory?: Record<string, ('up' | 'warn' | 'down')[]>
   home: Record<string, string | null>
   sensors: Record<string, { value: string; stamp: number }>
   github?: { name: string; issues: number; stars: number; events: string[] } | null

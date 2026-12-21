@@ -1,6 +1,7 @@
 """Read-only health checks configured on the Windows PC."""
 
 import asyncio
+import json
 import re
 import time
 from urllib.parse import quote, urlsplit
@@ -61,16 +62,60 @@ async def repository(client, repo, token):
     }
 
 
-async def health(client, url):
+async def kitna_status(response):
+    """Optional JSON on a named Kitna health route. Only return fixed labels."""
+    if (
+        response.status_code != 200
+        or "json" not in response.headers.get("content-type", "").lower()
+    ):
+        return None
+    body = bytearray()
+    async for chunk in response.aiter_bytes(chunk_size=4096):
+        if len(body) + len(chunk) > 16384:
+            return "Unknown"
+        body.extend(chunk)
+    try:
+        value = json.loads(body)
+    except (ValueError, RecursionError):
+        return "Unknown"
+    if isinstance(value, dict):
+        state = value.get("status", value.get("healthy", value.get("ok")))
+        if state is True or str(state).lower() in (
+            "ok",
+            "up",
+            "healthy",
+            "online",
+            "operational",
+        ):
+            return "Healthy"
+        if state is False or str(state).lower() in (
+            "down",
+            "error",
+            "offline",
+            "unhealthy",
+            "failed",
+        ):
+            return "Unhealthy"
+        if str(state).lower() in ("degraded", "warning", "partial"):
+            return "Degraded"
+    return "Unknown"
+
+
+async def health(client, url, kitna=False):
     start = time.monotonic()
     async with client.stream("GET", url, follow_redirects=False) as response:
-        return {
+        result = {
             "ms": round((time.monotonic() - start) * 1000),
             "code": response.status_code,
         }
+        if kitna:
+            status = await kitna_status(response)
+            if status:
+                result["status"] = status
+        return result
 
 
-async def watch_workspace(cfg, data, http, refresh=1):
+async def watch_workspace(cfg, data, http, refresh=1, check_period=15):
     """Run independent checks. Drop old results and jobs on a PC settings change."""
     active = None
     jobs = []
@@ -81,6 +126,21 @@ async def watch_workspace(cfg, data, http, refresh=1):
                 target[key] = await asyncio.wait_for(fetch(http, *args), timeout=6)
             except Exception:  # noqa: BLE001 - never publish an error, URL or token to a phone
                 target[key] = None
+            if fetch is health:
+                value = target[key]
+                state = (
+                    "down"
+                    if not value
+                    or value["code"] >= 400
+                    or value.get("status") == "Unhealthy"
+                    else "warn"
+                    if value["code"] >= 300
+                    or value.get("status") in ("Degraded", "Unknown")
+                    else "up"
+                )
+                history = data["serviceHistory"].setdefault(key, [])
+                history.append(state)
+                del history[:-20]
             await asyncio.sleep(period)
 
     async def stop():
@@ -100,11 +160,19 @@ async def watch_workspace(cfg, data, http, refresh=1):
                 await stop()
                 active = requested
                 data["services"] = {}
+                data["serviceHistory"] = {}
                 data.pop("github", None)
                 for name, url in services.items():
                     jobs.append(
                         asyncio.create_task(
-                            poll(data["services"], name, 15, health, url)
+                            poll(
+                                data["services"],
+                                name,
+                                check_period,
+                                health,
+                                url,
+                                name.casefold() in ("kitna", "kitna api"),
+                            )
                         )
                     )
                 if repo:

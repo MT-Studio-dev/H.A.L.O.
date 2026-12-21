@@ -276,6 +276,8 @@ class ServiceEditor(tk.Toplevel):
             elif name in results:
                 value = results[name]
                 status = f"{value['code']}  ·  {value['ms']} ms" if value else "Offline"
+                if value and value.get("status"):
+                    status = f"{value['status']}  ·  {value['ms']} ms"
             self.checks.set(str(i), "result", status)
         self.agenda_status.configure(
             text=(

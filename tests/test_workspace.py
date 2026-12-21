@@ -147,3 +147,53 @@ def test_checks_isolate_failures_and_apply_live_settings():
                     await task
 
     asyncio.run(run())
+
+
+def test_kitna_status_is_bounded_private_and_recovers():
+    async def run():
+        checks = [
+            {"status": "degraded", "detail": "local-secret"},
+            {"ok": False},
+            {"status": "custom secret"},
+            {"ok": True, "data": "x" * 17000},
+            {"healthy": True},
+        ]
+        count = 0
+
+        def serve(request):
+            nonlocal count
+            count += 1
+            return httpx.Response(200, json=checks[min(count, len(checks)) - 1])
+
+        data = {}
+        cfg = {"services": {"Kitna API": "http://local/secret-path"}}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as http:
+            task = asyncio.create_task(
+                watch_workspace(cfg, data, http, refresh=0.005, check_period=0.005)
+            )
+            try:
+                async with asyncio.timeout(3):
+                    while count < 6:
+                        await asyncio.sleep(0.002)
+                    assert data["serviceHistory"]["Kitna API"][:5] == [
+                        "warn",
+                        "down",
+                        "warn",
+                        "warn",
+                        "up",
+                    ]
+                    assert data["services"]["Kitna API"]["status"] == "Healthy"
+                    assert "secret" not in str(data)
+                    while count < 26:
+                        await asyncio.sleep(0.01)
+                    assert data["serviceHistory"]["Kitna API"] == ["up"] * 20
+                    cfg["services"] = {}
+                    while data["serviceHistory"]:
+                        await asyncio.sleep(0.01)
+                    assert data["services"] == {}
+            finally:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    asyncio.run(run())
