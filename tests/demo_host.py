@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from agent import telemetry, weather, windows
+from agent.devices import Broker, Home
 from agent.host import Store, create_server
 
 if __name__ == "__main__":
@@ -23,6 +24,26 @@ if __name__ == "__main__":
             calendar_file=str(event),
             calendar_titles=True,
             name="Studio PC",
+            mqtt={
+                "host": "127.0.0.1",
+                "sensors": {
+                    "Desk temperature": {
+                        "topic": "demo/room",
+                        "field": "temp",
+                        "unit": "°C",
+                        "stale_after": 86400,
+                    },
+                    "Last known": "demo/past",
+                },
+                "actions": {
+                    "Demo lamp on": {"topic": "demo/lamp/set", "payload": "ON"}
+                },
+            },
+            home_assistant={
+                "url": "http://127.0.0.1",
+                "token": "demo-only",
+                "entities": {"Demo light": "light.desk", "Spare": "switch.offline"},
+            },
             services={
                 "Dock health": "http://127.0.0.1:18765/",
                 "Protected demo": "http://127.0.0.1:18765/api/v1/status",
@@ -77,6 +98,26 @@ if __name__ == "__main__":
 
         windows.media_control = media_control
         windows.now_playing = sample_song
+
+        def start_demo(broker):
+            broker.state("Connected")
+            broker.receive("demo/room", b'{"temp":23.5}')
+            broker.receive("demo/past", b"private-retained-data", True)
+
+        async def demo_publish(broker, name):
+            assert broker.actions[name] == ("demo/lamp/set", "ON")
+
+        async def demo_home(home, http, name):
+            home.states[name] = "on" if name == "Demo light" else None
+
+        async def demo_toggle(home, name):
+            assert name == "Demo light"
+            home.states[name] = "off" if home.states[name] == "on" else "on"
+
+        Broker.start = start_demo
+        Broker.publish = demo_publish
+        Home.watch = demo_home
+        Home.toggle = demo_toggle
 
         def redeem(code, name):
             if code == "12345678":

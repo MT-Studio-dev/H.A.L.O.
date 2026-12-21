@@ -337,6 +337,41 @@ test('workspace agenda, media and task editing stay usable after rotation', asyn
   await expect(page.getByText('Final review')).toHaveCount(0)
 })
 
+test('smart device values, offline states and approved buttons', async ({ page }, testInfo) => {
+  const by = (name: string) => page.getByRole('button', { name, exact: true })
+  const actions: string[] = []
+  page.on('request', (r) => {
+    if (r.url().includes('/actions/')) actions.push(r.url())
+  })
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await by('Pair display').click()
+  await by('Tools · Workspace').click()
+  const box = page.locator('.box').filter({ hasText: 'Smart devices' })
+  await expect(box).toContainText('23.5 °C', { timeout: 14000 })
+  await expect(box).toContainText('Retained')
+  await expect(box).not.toContainText(/demo\/|private-retained-data/)
+  await expect(box.locator('.line').filter({ hasText: 'Spare' }).getByRole('button')).toBeDisabled()
+  await box.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('devices.png'), scale: 'css' })
+  await by('Demo lamp on').click()
+  await by('Cancel').click()
+  expect(actions).toEqual([])
+  await by('Demo lamp on').click()
+  const sent = page.waitForResponse((r) => r.url().endsWith('/actions/mqtt'))
+  await by('Confirm').click()
+  const receipt = await sent
+  expect(receipt.status()).toBe(200)
+  expect(receipt.request().postDataJSON().value).toBe('Demo lamp on')
+  const row = box.locator('.line').filter({ hasText: 'Demo light' })
+  await expect(row.getByRole('button')).toBeEnabled()
+  const state = (await row.innerText()).includes('· on') ? 'off' : 'on'
+  await row.getByRole('button').click()
+  await by('Confirm').click()
+  await expect(row).toContainText('· ' + state, { timeout: 10000 })
+  expect(actions.length).toBe(2)
+})
+
 test('a live permission change refreshes the dock without another code', async ({ page }) => {
   const by = (name: string) => page.getByRole('button', { name, exact: true })
   const name = 'Access-' + randomBytes(6).toString('hex')

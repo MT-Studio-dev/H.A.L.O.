@@ -361,12 +361,21 @@ export function Workspace() {
         <Health />
       </Box>
       <Box title="Smart devices">
+        {data?.links?.homeError && <small>Check Home Assistant settings on the PC.</small>}
+        {data?.links?.mqttStatus && (
+          <div className="line">
+            <span>MQTT broker</span>
+            <b className={data.links.mqttStatus === 'Connected' ? 'ok' : 'warn'}>
+              {data.links.mqttStatus}
+            </b>
+          </div>
+        )}
         {Object.entries(data?.links?.home || {}).map(([n, v]) => (
           <div key={n} className="line">
             {n} · {v ?? 'Unavailable'}
             {info.home.includes(n) && (
               <button
-                disabled={!can('integrations') || v == null}
+                disabled={!can('integrations') || (v !== 'on' && v !== 'off')}
                 onClick={() => ask('Toggle ' + n, () => run('home', n))}
               >
                 Toggle
@@ -376,22 +385,30 @@ export function Workspace() {
         ))}
         {Object.entries(data?.links?.sensors || {}).map(([n, v]) => (
           <div key={n} className="line">
-            {n}
-            <b>
-              {v.value} · {Math.max(0, Math.round((Date.now() - v.stamp) / 1000))}s ago
+            <span>{n}</span>
+            <b className={v.state === 'Live' ? '' : 'warn'}>
+              {v.state === 'Live'
+                ? v.value + (v.unit ? ' ' + v.unit : '') + ' · ' + v.age + 's ago'
+                : v.state}
             </b>
           </div>
         ))}
         {info.mqtt.map((n) => (
           <button
             key={n}
-            disabled={!can('integrations')}
+            disabled={!can('integrations') || data?.links?.mqttStatus !== 'Connected'}
             onClick={() => ask(n, () => run('mqtt', n))}
           >
             {n}
           </button>
         ))}
-        {!info.mqtt.length &&
+        {!info.device.grants.includes('integrations') && (
+          <p>Enable Connected services on the PC to see smart devices.</p>
+        )}
+        {info.device.grants.includes('integrations') &&
+          !data?.links?.mqttStatus &&
+          !data?.links?.homeError &&
+          !info.mqtt.length &&
           !Object.keys(data?.links?.home || {}).length &&
           !Object.keys(data?.links?.sensors || {}).length && (
             <p>Connect an ESP32 over MQTT or add Home Assistant entities on the PC.</p>

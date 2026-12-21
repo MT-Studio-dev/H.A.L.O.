@@ -4,6 +4,7 @@ import gc
 import json
 import socket
 import threading
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -213,6 +214,9 @@ def test_editor_saves_only_selected_row_and_cancel_does_nothing(
     tmp_path, monkeypatch, tk_app
 ):
     store = Store(tmp_path)
+    # Simulate a previously paired but disconnected Ethernet adapter. The editor
+    # must work offline and must never start a second real server on port 8765.
+    certificates(tmp_path, IP)
     one = store.add("iPhone", ["control"])
     two = store.add("iPhone", ["power"])
     monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY]))
@@ -222,6 +226,7 @@ def test_editor_saves_only_selected_row_and_cancel_does_nothing(
     root.withdraw()
     try:
         panel = desktop.Panel(root, IP, "Ethernet")
+        assert panel.server is None
         index = next(
             i
             for i, row in enumerate(panel.rows)
@@ -231,7 +236,9 @@ def test_editor_saves_only_selected_row_and_cancel_does_nothing(
         dialog = panel.edit_permissions()
         assert dialog.grants["control"].get()
         dialog.grants["power"].set(True)
+        toggles = [weakref.ref(v) for v in dialog.grants.values()]
         dialog.destroy()
+        assert all(ref() is None for ref in toggles)
         assert store.device(one)["grants"] == ["control"]
         dialog = panel.edit_permissions()
         dialog.grants["control"].set(False)
@@ -351,4 +358,72 @@ def test_port_conflict_recovers_pairing_on_same_adapter(tmp_path, monkeypatch, t
         listener.close()
         root.destroy()
     del panel, root
+    gc.collect()
+
+
+def test_device_forms_save_cancel_and_preserve_secrets(tmp_path, tk_app):
+    panel = SimpleNamespace(root=tk_app, store=Store(tmp_path), server=None)
+
+    def editor():
+        window = desktop.ServiceEditor(panel)
+        window.withdraw()
+        window.update_idletasks()
+        return window
+
+    def fill(widget, text):
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+
+    first = editor()
+    variables = [
+        weakref.ref(v)
+        for v in (
+            first.titles,
+            first.broker.enabled,
+            first.broker.tls,
+            first.home.enabled,
+        )
+    ]
+    assert len(first.tabs.tabs()) == 4
+    broker = first.broker
+    broker.enabled.set(True)
+    broker.address.insert(0, "localhost")
+    broker.username.insert(0, "local")
+    broker.secret.insert(0, "fixture-password")
+    fill(broker.items, '{"Room":"temp","Room":"duplicate"}')
+    first.save()
+    assert first.winfo_exists() and "unique" in first.message.cget("text")
+    assert panel.store.cfg["mqtt"] is None
+    fill(broker.items, '{"Room":"desk/temp"}')
+    fill(broker.actions, '{"Light":{"topic":"desk/set","payload":"ON"}}')
+    home = first.home
+    home.enabled.set(True)
+    home.address.insert(0, "https://home.test")
+    home.secret.insert(0, "fixture-token")
+    fill(home.items, '{"Light":"light.desk"}')
+    first.save()
+    assert not first.winfo_exists()
+    assert all(ref() is None for ref in variables)
+    assert first.refresh_timer not in tk_app.tk.call("after", "info")
+    settings = Store(tmp_path).cfg
+    assert settings["mqtt"]["port"] == 8883 and settings["mqtt"]["tls"]
+    assert settings["home_assistant"]["token"] == "fixture-token"
+    second = editor()
+    assert not second.broker.secret.get() and not second.home.secret.get()
+    assert not second.broker.changes() and not second.home.changes()
+    second.broker.address.insert(0, "changed.")
+    second.save()
+    assert "Re-enter" in second.message.cget("text")
+    second.destroy()
+    assert Store(tmp_path).cfg == settings
+    third = editor()
+    third.home.address.insert("end", "/new")
+    third.save()
+    assert "token" in third.message.cget("text")
+    third.broker.enabled.set(False)
+    third.home.enabled.set(False)
+    third.save()
+    assert Store(tmp_path).cfg["mqtt"] is None
+    assert Store(tmp_path).cfg["home_assistant"] is None
+    del first, second, third, broker, home
     gc.collect()

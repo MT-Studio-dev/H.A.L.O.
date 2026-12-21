@@ -3,12 +3,12 @@
 import asyncio
 import logging
 import time
-from urllib.parse import quote
 
 import httpx
 from wakeonlan import send_magic_packet
 
 from .agenda import watch_agenda
+from .devices import Broker, Home
 from .sensors import fps_file_sample, hardware, local_hardware
 from .weather import Coordinates, Forecasts
 from .workspace import watch_workspace
@@ -61,52 +61,24 @@ class Integrations:
                 }
             except (TypeError, ValueError):
                 self.data["weather"] = None
-        self.mqtt = None
-        self.ping = None
+        self.mqtt = Broker(cfg["mqtt"]) if cfg.get("mqtt") else None
+        self.home = Home(cfg["home_assistant"]) if cfg.get("home_assistant") else None
+        if self.home:
+            self.data["home"] = self.home.states
+            if self.home.status:
+                self.data["homeError"] = True
 
-    def setup_mqtt(self):
-        import paho.mqtt.client as mqtt
-
-        cfg = self.cfg["mqtt"]
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-        if cfg.get("user"):
-            client.username_pw_set(cfg["user"], cfg["password"])
-        if cfg.get("tls"):
-            client.tls_set()
-
-        def connected(c, _userdata, _flags, code, _properties):
-            if not code.is_failure:
-                for topic in cfg.get("sensors", {}).values():
-                    c.subscribe(topic)
-
-        def message(c, userdata, msg):
-            for name, topic in cfg.get("sensors", {}).items():
-                if topic == msg.topic:
-                    self.data["sensors"][name] = {
-                        "value": msg.payload[:128].decode(errors="replace"),
-                        "stamp": int(time.time() * 1000),
-                    }
-
-        client.on_connect, client.on_message = connected, message
-        client.connect_async(cfg["host"], cfg.get("port", 1883))
-        client.loop_start()
-        self.mqtt = client
+    def snapshot(self):
+        return {**self.data, **self.mqtt.snapshot()} if self.mqtt else self.data
 
     async def run(self):
         cfg = self.cfg
-        if cfg.get("mqtt"):
+        if self.mqtt:
             try:
-                self.setup_mqtt()
-            except (
-                ImportError,
-                LookupError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                ValueError,
-            ) as exc:
+                self.mqtt.start()
+            except Exception as exc:  # noqa: BLE001 - isolate optional broker startup
                 log.warning("MQTT unavailable (%s)", type(exc).__name__)
-                self.data["mqttError"] = True
+                self.mqtt.state("Check settings")
         try:
             async with httpx.AsyncClient(timeout=3, trust_env=False) as http:
 
@@ -163,14 +135,6 @@ class Integrations:
                     writer.close()
                     return round((time.monotonic() - start) * 1000, 1)
 
-                async def home(entity):
-                    ha = cfg["home_assistant"]
-                    r = await http.get(
-                        ha["url"].rstrip("/") + "/api/states/" + quote(entity),
-                        headers={"Authorization": "Bearer " + ha["token"]},
-                    )
-                    return r.raise_for_status().json()["state"]
-
                 jobs = [
                     watch_workspace(cfg, self.data, http),
                     watch_agenda(cfg, self.data),
@@ -192,17 +156,15 @@ class Integrations:
                     jobs.append(poll("values", self.hw, sensors, 3))
                 if cfg.get("ping_host"):
                     jobs.append(poll("ping", self.hw, latency, 10))
-                if cfg.get("home_assistant"):
-                    for name, entity in cfg["home_assistant"]["entities"].items():
-                        jobs.append(
-                            poll(name, self.data["home"], lambda e=entity: home(e), 10)
-                        )
+                if self.home:
+                    jobs.extend(
+                        self.home.watch(http, name) for name in self.home.entities
+                    )
                 if jobs:
                     await asyncio.gather(*jobs)
         finally:
             if self.mqtt:
-                self.mqtt.disconnect()
-                self.mqtt.loop_stop()
+                await asyncio.to_thread(self.mqtt.stop)
 
     async def command(self, action, value):
         if action == "wake":
@@ -210,27 +172,9 @@ class Integrations:
             send_magic_packet(item["mac"], ip_address=item["broadcast"])
         elif action == "obs":
             await asyncio.to_thread(obs, self.cfg["obs"], value)
-        elif action == "home":
-            ha = self.cfg["home_assistant"]
-            entity = ha["entities"][value]
-            if entity.split(".")[0] not in ("light", "switch", "fan", "input_boolean"):
-                raise ValueError()
-            async with httpx.AsyncClient(timeout=4, trust_env=False) as http:
-                resp = await http.post(
-                    ha["url"].rstrip("/") + "/api/services/homeassistant/toggle",
-                    json={"entity_id": entity},
-                    headers={"Authorization": "Bearer " + ha["token"]},
-                )
-                resp.raise_for_status()
-        elif action == "mqtt":
-            item = self.cfg["mqtt"]["actions"][value]
-            if not self.mqtt or not self.mqtt.is_connected():
-                raise RuntimeError()
-            result = self.mqtt.publish(item["topic"], item["payload"], qos=0)
-            if result.rc != 0:
-                raise RuntimeError()
-            await asyncio.to_thread(result.wait_for_publish, 2)
-            if not result.is_published():
-                raise RuntimeError()
+        elif action == "home" and self.home:
+            await self.home.toggle(value)
+        elif action == "mqtt" and self.mqtt:
+            await self.mqtt.publish(value)
         else:
             raise ValueError()

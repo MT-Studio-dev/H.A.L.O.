@@ -93,8 +93,28 @@ def check():
                         "DTSTART;TZID=Asia/Kolkata:20261111T170000\n"
                         "RRULE:FREQ=DAILY;COUNT=2\nSUMMARY:Test\nEND:VEVENT\nEND:VCALENDAR\n"
                     )
+                    from agent.devices import Broker, Home
+
                     services.set_calendar(str(calendar))
-                    services.save()
+                    services.broker.enabled.set(True)
+                    services.broker.address.insert(0, "127.0.0.1")
+                    services.broker.items.delete("1.0", "end")
+                    services.broker.items.insert(
+                        "1.0", '{"Room":{"topic":"desk/temp","field":"t"}}'
+                    )
+                    services.save(notify_restart=False)
+                    demo = Broker(panel.store.cfg["mqtt"])
+                    demo.state("Connected")
+                    demo.receive("desk/temp", b'{"t":22}')
+                    results["devices"] = demo.snapshot()["sensors"]["Room"][
+                        "value"
+                    ] == "22" and Home(
+                        {
+                            "url": "http://127.0.0.1",
+                            "token": "fixture",
+                            "entities": {"Lamp": "light.desk"},
+                        }
+                    ).controls() == ["Lamp"]
                     entries = read_agenda(
                         panel.store.cfg["calendar_file"], today=date(2026, 11, 10)
                     )["events"]

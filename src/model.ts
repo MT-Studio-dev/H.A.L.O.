@@ -167,7 +167,9 @@ export type Links = {
   services: Record<string, { ms: number; code: number; status?: string } | null>
   serviceHistory?: Record<string, ('up' | 'warn' | 'down')[]>
   home: Record<string, string | null>
-  sensors: Record<string, { value: string; stamp: number }>
+  sensors: Record<string, { value: string | null; age: number | null; state: string; unit: string }>
+  mqttStatus?: string
+  homeError?: boolean
   github?: { name: string; issues: number; stars: number; events: string[] } | null
   obs?: { recording: boolean; streaming: boolean } | null
   weather?: {

@@ -64,13 +64,17 @@ class Store:
                 raise ValueError("Choose an existing CSV or JSON file.")
         self.update_settings({"fps_file": file})
 
-    def set_workspace(self, services, repo, calendar=None, titles=False):
+    def set_workspace(self, services, repo, calendar=None, titles=False, devices=None):
         values = workspace_settings(services, repo)
         if calendar is not None:
             values.update(
                 calendar_file=calendar_file(calendar),
                 calendar_titles=bool(calendar and titles),
             )
+        if devices:
+            if not devices.keys() <= {"mqtt", "home_assistant"}:
+                raise ValueError("Unknown device settings.")
+            values.update(devices)
         self.update_settings(values)
 
     def update_settings(self, changes):
@@ -81,7 +85,7 @@ class Store:
             if not isinstance(settings, dict):
                 raise TypeError("Check the format of config.json.")
             if "github" in changes:
-                for key in ("services", "github", "calendar_file", "calendar_titles"):
+                for key in changes:
                     if settings.get(key) != self.cfg.get(key):
                         raise ValueError(
                             "Service settings changed on disk. Reopen H.A.L.O. to load the latest settings."

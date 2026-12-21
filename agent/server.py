@@ -220,7 +220,7 @@ class Live:
         if initial:
             data["history"] = list(self.history)
         if "integrations" in device["grants"]:
-            data["links"] = self.links.data
+            data["links"] = self.links.snapshot()
         return data
 
 
@@ -336,17 +336,12 @@ def make_app(store, origin, live=None):
         if "control" in device["grants"]:
             result.update(apps=list(live.apps), outputs=safe(windows.outputs, {}))
         if "integrations" in device["grants"]:
-            ha = cfg.get("home_assistant") or {}
             result.update(
                 weatherPlace=live.links.place,
                 obs=bool(cfg.get("obs")),
                 wake=list(cfg.get("wake", {})),
-                mqtt=list((cfg.get("mqtt") or {}).get("actions", {})),
-                home=[
-                    n
-                    for n, v in ha.get("entities", {}).items()
-                    if v.split(".")[0] in ("switch", "fan", "light", "input_boolean")
-                ],
+                mqtt=list(live.links.mqtt.actions) if live.links.mqtt else [],
+                home=live.links.home.controls() if live.links.home else [],
             )
         return result
 

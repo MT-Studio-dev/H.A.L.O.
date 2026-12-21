@@ -115,6 +115,29 @@ Choose **Services → Calendar → Choose .ics file** on Windows, select a trust
 
 Local reminders can be edited on the phone. They remain separate from calendar entries. **Tools → Now playing** uses the active Windows media session. Transport buttons also require **PC controls & apps**.
 
+### ESP32 and MQTT
+
+1. On Windows open **Services → MQTT**. Enable the adapter and enter the broker host and port. TLS defaults to port 8883. Without TLS the default is 1883. Use a trusted broker with dedicated credentials.
+2. Select **Insert example in empty list** for a starting point. Replace the sensor and action names with the labels you want on the dock. Each list is a JSON object. For example, this ESP32 setup reads a plain message and two numbers from one JSON topic.
+
+```json
+{
+  "Door": "desk/door",
+  "Temperature": {"topic":"desk/env", "field":"temp", "unit":"°C", "stale_after":90},
+  "Humidity": {"topic":"desk/env", "field":"rh", "unit":"%"}
+}
+```
+
+3. Publish a non-retained message such as `{"temp":23.5,"rh":45}` from your sensor to `desk/env`. Use exact topics. The optional field selects one top-level value. Readings expire after 90 seconds by default. Set `stale_after` from 5 to 86,400 seconds to suit your device. Retained messages, invalid payloads and stale values are labelled separately.
+4. Leave the actions list as `{}` for monitoring only. Each approved button maps to a fixed topic and text, for example `{"Desk light on":{"topic":"desk/light/set","payload":"ON"}}`. The phone confirms the button name and cannot choose a topic or payload. A successful publish means the client sent the command. Check the actual device state separately.
+5. **Save services**, choose **Stop & quit** and reopen H.A.L.O. Check the broker status under **Tools → Smart devices**. On connection loss readings clear and actions are disabled. There is no command replay.
+
+### Home Assistant
+
+In **Services → Home Assistant** enable the adapter, enter the base URL and a long-lived access token. Insert the sample entity list, then replace it with your names and exact IDs, for example `{"Desk light":"light.desk","Temperature":"sensor.room_temperature"}`. Save and restart the agent. Each entity updates independently every 10 seconds. An entity must report on or off to enable its toggle. Only lights, fans, switches and input booleans can be toggled. The dock refreshes the state after a change.
+
+Device setup changes, including disabling an adapter, apply when the agent restarts. Saved tokens and broker passwords stay in the local configuration file. Leave a masked credential field blank to keep the existing value for the same server and account. Disabling an adapter and saving removes its saved configuration. Keep a private backup if you plan to re-enable it. Use **Edit permissions** in the Windows pairing panel to withdraw a display's Connected services access immediately.
+
 ### Other integrations
 
 To enable another integration, quit the agent, edit **config.json** in that folder, then restart and select the connection again. Keep secrets out of the source project and the phone. The following examples illustrate individual keys. Use only the ones you need, with your own addresses and credentials. All external services start disabled.

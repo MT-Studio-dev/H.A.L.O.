@@ -301,3 +301,50 @@ def test_expiry_rate_and_sensors(tmp_path, monkeypatch):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(crt, key)
     assert ca.is_file() and "PRIVATE" not in crt.read_text()
+
+
+def test_connected_devices_never_expose_config_and_stop_on_revocation(dock):
+    from agent.devices import Broker, Home
+
+    store, client, fake = dock
+    pair(store, client, ["integrations"])
+    links = client.app.state.live.links
+    broker = Broker(
+        {
+            "host": "hidden.test",
+            "password": "hidden-pass",
+            "sensors": {"Studio": "hidden/status"},
+            "actions": {"Lamp": {"topic": "hidden/set", "payload": "hidden-on"}},
+        }
+    )
+    links.mqtt = broker
+    broker.state("Connected")
+    broker.receive("hidden/status", b"28")
+    links.home = Home(
+        {
+            "url": "http://hidden.test",
+            "token": "hidden-token",
+            "entities": {"Fan": "fan.hidden", "Meter": "sensor.hidden"},
+        }
+    )
+    links.data["agenda"] = {"events": [{"title": "Busy"}]}
+    status = client.get(API + "/status").json()
+    data = client.get(API + "/metrics").json()
+    assert status["home"] == ["Fan"] and status["mqtt"] == ["Lamp"]
+    assert data["links"]["sensors"]["Studio"]["value"] == "28"
+    assert "hidden" not in str(status) + str(data)
+    for kind, command in (
+        ("mqtt", "hidden/set"),
+        ("home", "Meter"),
+        ("home", "Fan"),
+        ("mqtt", "Lamp"),
+    ):
+        response = client.post(API + "/actions/" + kind, json={"value": command})
+        assert response.status_code == 409 and "hidden" not in response.text
+    row = store.devices()[0]
+    assert store.update_grants(row["id"], [], row["grants"])
+    status = client.get(API + "/status").json()
+    assert status["home"] == [] and status["mqtt"] == []
+    assert "links" not in client.get(API + "/metrics").json()
+    assert client.post(API + "/actions/mqtt", json={"value": "Lamp"}).status_code == 403
+    assert not fake.called

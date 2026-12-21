@@ -19,6 +19,7 @@ import qrcode
 from PIL import Image, ImageTk
 
 from .asus_fans import AsusFans
+from .device_editor import DeviceForm
 from .discovery import current_address, network_keys
 from .host import (
     LOCAL,
@@ -59,8 +60,39 @@ class ServiceEditor(tk.Toplevel):
         self.grab_set()
         self.bind("<Escape>", lambda _event: self.destroy())
 
-        tabs = ttk.Notebook(self)
-        tabs.pack(fill="both", expand=True, pady=(0, 7))
+        body = tk.Frame(self, bg=BG)
+        body.pack(fill="both", expand=True, pady=(0, 7))
+        canvas = tk.Canvas(body, bg=BG, highlightthickness=0)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        tabs = ttk.Notebook(canvas)
+        canvas.create_window(0, 0, anchor="nw", window=tabs)
+
+        def resize(_event=None):
+            width, height = tabs.winfo_reqwidth(), tabs.winfo_reqheight()
+            limit = max(280, self.winfo_screenheight() - 240)
+            canvas.configure(
+                width=width,
+                height=min(height, limit),
+                scrollregion=(0, 0, width, height),
+            )
+            if height > limit:
+                scroll.pack(side="right", fill="y")
+            else:
+                scroll.pack_forget()
+
+        tabs.bind("<Configure>", resize)
+        self.bind(
+            "<MouseWheel>",
+            lambda e: (
+                canvas.yview_scroll(-int(e.delta / 120), "units")
+                if scroll.winfo_ismapped()
+                and not isinstance(e.widget, (tk.Text, ttk.Treeview))
+                else None
+            ),
+        )
+
         page = tk.Frame(tabs, bg=BG, padx=10, pady=10)
         agenda = tk.Frame(tabs, bg=BG, padx=10, pady=10)
         tabs.add(page, text="  Services  ")
@@ -164,10 +196,16 @@ class ServiceEditor(tk.Toplevel):
             font=("Segoe UI", 11),
         ).pack(anchor="w", pady=(0, 10))
         caption(
-            "Private and confidential events always appear as Busy. Locations, descriptions, links and attendees stay on this PC. Save to apply both tabs.",
+            "Private and confidential events always appear as Busy. Locations, descriptions, links and attendees stay on this PC. Save to apply calendar settings.",
             parent=agenda,
         )
         self.agenda_status = caption("", MINT, 10, agenda)
+        colors = (BG, PANEL, FG, MUTED, MINT)
+        self.broker = DeviceForm(tabs, panel.store.cfg, "mqtt", colors)
+        self.home = DeviceForm(tabs, panel.store.cfg, "home_assistant", colors)
+        self.tabs = tabs
+        tabs.bind("<<NotebookTabChanged>>", lambda _event: canvas.yview_moveto(0))
+        self.resize_timer = self.after_idle(resize)
         self.set_calendar(self.calendar)
         self.message = caption(
             "Save to start checking. Leave GitHub blank to disable it.",
@@ -251,16 +289,39 @@ class ServiceEditor(tk.Toplevel):
         )
         return True
 
-    def save(self):
+    def save(self, *, notify_restart=True):
         if (self.name.get() or self.url.get()) and not self.apply():
             return
         try:
+            changes = {}
+            for index, form in enumerate((self.broker, self.home), start=2):
+                try:
+                    changes.update(form.changes())
+                except (TypeError, ValueError, RecursionError) as exc:
+                    self.tabs.select(index)
+                    self.message.configure(text=str(exc))
+                    return
             self.panel.store.set_workspace(
-                self.services, self.repo.get(), self.calendar, self.titles.get()
+                self.services,
+                self.repo.get(),
+                self.calendar,
+                self.titles.get(),
+                changes,
             )
         except (OSError, TypeError, ValueError) as exc:
             self.message.configure(text=str(exc))
             return
+        if (
+            changes
+            and notify_restart
+            and self.panel.server
+            and self.panel.server.started
+        ):
+            messagebox.showinfo(
+                "Device settings saved",
+                "The current session still uses the previous device settings. Choose Stop & quit, then reopen H.A.L.O. to apply the new ones.",
+                parent=self,
+            )
         self.destroy()
 
     def refresh(self):
@@ -268,6 +329,23 @@ class ServiceEditor(tk.Toplevel):
         live = server.config.app.state.live if server and server.started else None
         data = live.links.data if live else {}
         cfg = self.panel.store.cfg
+        mqtt = live.links.mqtt if live else None
+        home = live.links.home if live else None
+        self.broker.status.configure(
+            text=(
+                f"Current session   ·   {mqtt.status}   ·   {len(mqtt.sensors)} sensors"
+                if mqtt
+                else "Current session   ·   Off"
+            )
+        )
+        self.home.status.configure(
+            text=(
+                "Current session   ·   Off"
+                if not home
+                else home.status
+                or f"Current session   ·   {sum(v is not None for v in home.states.values())} of {len(home.states)} entities available"
+            )
+        )
         for i, (name, url) in enumerate(self.services.items()):
             results = data.get("services", {})
             status = "Waiting"
@@ -304,7 +382,16 @@ class ServiceEditor(tk.Toplevel):
                 else "GitHub is off"
             )
         )
-        self.after(1500, self.refresh)
+        self.refresh_timer = self.after(1500, self.refresh)
+
+    def destroy(self):
+        # Finalize Tcl resources on the Tk thread. A later collection on the
+        # network thread can otherwise block while the dialog is closing.
+        for timer in (self.resize_timer, self.refresh_timer):
+            self.after_cancel(timer)
+        super().destroy()
+        self.titles = None
+        self.broker.enabled = self.broker.tls = self.home.enabled = None
 
 
 class PermissionEditor(tk.Toplevel):
@@ -409,6 +496,10 @@ class PermissionEditor(tk.Toplevel):
                 )
                 return
         self.destroy()
+
+    def destroy(self):
+        super().destroy()
+        self.grants.clear()
 
 
 class PhoneSetup(tk.Toplevel):
@@ -728,7 +819,17 @@ class Panel:
         self.tray.run_detached()
         self.find_address()
         self.start()
+        self.tick_timer = None
+        root.bind("<Destroy>", self.release_window, add="+")
         self.tick()
+
+    def release_window(self, event):
+        if event.widget is not self.root:
+            return
+        if self.tick_timer is not None:
+            self.root.after_cancel(self.tick_timer)
+        self.remember = self.follow = None
+        self.grants.clear()
 
     def show_sensors(self):
         if self.sensor_panel and self.sensor_panel.winfo_exists():
@@ -800,7 +901,17 @@ class Panel:
                 frame.target = targets.get(picker.get())
 
         picker.bind("<<ComboboxSelected>>", choose_target)
-        enabled = tk.BooleanVar(value=False)
+        enabled = tk.BooleanVar(panel, value=False)
+        timer = None
+
+        def release_sensor_window(event):
+            nonlocal enabled
+            if event.widget is panel:
+                if timer is not None:
+                    panel.after_cancel(timer)
+                enabled = None
+
+        panel.bind("<Destroy>", release_sensor_window, add="+")
 
         def toggle():
             if self.server and self.server.started:
@@ -870,6 +981,7 @@ class Panel:
             ).pack(side="left", padx=(0, 8))
 
         def update():
+            nonlocal timer
             live = (
                 self.server.config.app.state.live
                 if self.server and self.server.started
@@ -949,7 +1061,7 @@ class Panel:
             selection.configure(
                 text=f"{file} · {state}" if file else "No file override"
             )
-            panel.after(2000, update)
+            timer = panel.after(2000, update)
 
         update()
 
@@ -1053,7 +1165,9 @@ class Panel:
                     if screen.weather:
                         heading += "  ·  Weather"
             self.root.title(heading)
-        self.root.after(600, self.tick)
+        if self.tick_timer is not None:
+            self.root.after_cancel(self.tick_timer)
+        self.tick_timer = self.root.after(600, self.tick)
 
     def stopped(self):
         if self.setup_window and self.setup_window.winfo_exists():
