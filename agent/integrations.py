@@ -8,7 +8,7 @@ from urllib.parse import quote
 import httpx
 from wakeonlan import send_magic_packet
 
-from .sensors import frame_rate, hardware, local_hardware
+from .sensors import fps_file_sample, hardware, local_hardware
 from .weather import Coordinates, Forecasts
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,7 @@ class Integrations:
         self.cfg = cfg
         self.data = {"services": {}, "sensors": {}, "home": {}}
         self.hw = {}
+        self.fps_status = ""
         self.providers = frozenset()
         self.forecasts = Forecasts()
         self.place = None
@@ -186,8 +187,11 @@ class Integrations:
                     file = cfg.get("fps_file")
                     if not file:
                         return None
-                    value = await asyncio.to_thread(frame_rate, file)
-                    return value if file == cfg.get("fps_file") else None
+                    value, status = await asyncio.to_thread(fps_file_sample, file)
+                    if file != cfg.get("fps_file"):
+                        return None
+                    self.fps_status = status
+                    return value
 
                 async def latency():
                     start = time.monotonic()

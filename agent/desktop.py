@@ -17,6 +17,7 @@ import pystray
 import qrcode
 from PIL import Image, ImageTk
 
+from .asus_fans import AsusFans
 from .discovery import current_address, network_keys
 from .host import (
     LOCAL,
@@ -292,6 +293,7 @@ class Panel:
     def __init__(self, root, resume_ip=None, adapter=None):
         self.root = root
         self.store = Store()
+        self.asus = AsusFans()
         self.server = self.thread = self.ca = None
         self.networks = addresses()
         self.target, self.ip = choose_connection(
@@ -484,13 +486,71 @@ class Panel:
 
         caption("Hardware readings", MINT, 15)
         lines = caption("Waiting for PC readings…")
-        caption(
-            "For CPU temperatures and fan RPM, run a supported LibreHardwareMonitor or Open Hardware Monitor WMI provider on this PC. Only sensors exposed by the hardware can appear.",
-            MUTED,
+        source = caption("", MUTED)
+
+        def fan_reader():
+            if self.asus.memory is not None:
+                self.asus.close()
+            elif messagebox.askokcancel(
+                "ASUS fan sensors",
+                "Windows may require administrator approval to read ASUS fan RPM. "
+                "This starts a separate PowerShell reader for the CPU and GPU fans. "
+                "It cannot change fan speeds and stops when you switch it off or quit H.A.L.O. "
+                "Some firmware does not provide RPM. Continue?",
+                parent=panel,
+            ):
+                self.asus.start()
+            fan_button.configure(
+                text="Stop ASUS reader"
+                if self.asus.memory is not None
+                else "Read ASUS fans…"
+            )
+
+        fan_button = tk.Button(
+            panel,
+            command=fan_reader,
+            text="Read ASUS fans…",
+            fg=FG,
+            bg=PANEL,
+            relief="flat",
+            padx=12,
+            pady=6,
         )
-        caption("Game frame rate", MINT, 12)
+        if self.asus.supported:
+            fan_button.pack(anchor="w", pady=(0, 8))
+        caption("Live game FPS", MINT, 12)
+        auto = "Follow foreground app"
+        targets = {}
+        picker = ttk.Combobox(panel, state="readonly", width=44)
+        picker.pack(fill="x", pady=(0, 8))
+
+        def choose_target(_event):
+            if self.server and self.server.started:
+                frame = self.server.config.app.state.live.frameview
+                frame.target = targets.get(picker.get())
+
+        picker.bind("<<ComboboxSelected>>", choose_target)
+        enabled = tk.BooleanVar(value=False)
+
+        def toggle():
+            if self.server and self.server.started:
+                self.server.config.app.state.live.frameview.enabled = enabled.get()
+
+        toggle_button = tk.Checkbutton(
+            panel,
+            text="Use NVIDIA FrameView for this session",
+            variable=enabled,
+            command=toggle,
+            bg=BG,
+            fg=FG,
+            activebackground=BG,
+            activeforeground=MINT,
+            selectcolor=PANEL,
+            font=("Segoe UI", 10),
+        )
+        toggle_button.pack(anchor="w", pady=(0, 6))
         caption(
-            "Choose an updating PresentMon CSV for a single game or a JSON file with an fps number. Readings expire after eight seconds. File paths stay on the PC.",
+            "Launch a game, then select its running process to keep tracking it in the background. A live PresentMon CSV or FPS JSON file takes priority.",
             MUTED,
         )
         selection = caption("")
@@ -512,7 +572,9 @@ class Panel:
             try:
                 self.store.set_fps_file(path)
                 if self.server:
-                    self.server.config.app.state.live.links.hw.pop("fps", None)
+                    links = self.server.config.app.state.live.links
+                    links.fps_status = ""
+                    links.hw.pop("fps", None)
             except (ValueError, OSError):
                 messagebox.showerror(
                     "Frame data",
@@ -569,9 +631,53 @@ class Panel:
                     )
                 )
             )
+            frame = live.frameview if live else None
+            status = frame.status if frame else "Waiting for agent"
+            enabled.set(bool(frame and frame.enabled))
+            toggle_button.configure(
+                state="normal" if frame and frame.available else "disabled"
+            )
+            targets.clear()
+            targets[auto] = None
+            selected = auto
+            if frame:
+                for target in sorted(frame.rates, key=lambda item: item[1].lower()):
+                    targets[f"{target[1]}  ·  {target[0]}"] = target
+                if frame.target:
+                    pid, name = frame.target
+                    selected = f"{name}  ·  {pid}"
+                    if selected not in targets:
+                        selected += "  ·  waiting"
+                        targets[selected] = frame.target
+            picker.configure(
+                values=list(targets), state="readonly" if enabled.get() else "disabled"
+            )
+            picker.set(selected)
+            notes = [
+                f"FrameView   ·   {status}",
+                "CPU   ·   "
+                + (values.get("cpuTempSource") or "No package temperature"),
+                "Fans   ·   "
+                + (
+                    values.get("fanSource")
+                    or "No RPM reported. Check LibreHardwareMonitor or the PC’s fan sensors."
+                ),
+                "FPS   ·   "
+                + (values.get("fpsSource") or "Waiting for frames")
+                + ("   ·   " + values["fpsApp"] if values.get("fpsApp") else ""),
+            ]
+            if self.asus.status:
+                notes[2] = self.asus.status
+            fan_button.configure(
+                text="Stop ASUS reader"
+                if self.asus.memory is not None
+                else "Read ASUS fans…"
+            )
+            source.configure(text="\n".join(notes))
+            file = os.path.basename(self.store.cfg.get("fps_file") or "")
+            state = (live.links.fps_status if live else "") or "Waiting"
             selection.configure(
-                text=os.path.basename(self.store.cfg.get("fps_file") or "")
-                or "No FPS file selected"
+                text=f"{file} · {state}" if file else "No file override"
             )
             panel.after(2000, update)
 
@@ -622,6 +728,9 @@ class Panel:
                 self.refresh_networks(addresses())
             except OSError:
                 log.warning("Network list unavailable")
+        self.asus.poll()
+        if self.server and self.server.started:
+            self.server.config.app.state.live.asus = self.asus.data
         rows = self.store.devices()
         if self.rows != rows:
             selection = self.devices.curselection()
@@ -894,6 +1003,7 @@ class Panel:
             self.thread.join(5)
 
     def quit(self):
+        self.asus.close()
         self.tray.stop()
         self.stop()
         self.root.destroy()

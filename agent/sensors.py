@@ -19,6 +19,23 @@ def numeric(raw, limit):
     return value if math.isfinite(value) and 0 <= value <= limit else None
 
 
+def fps_file_sample(path):
+    """Explain missing samples on the PC without publishing file names to the phone."""
+    try:
+        value = frame_rate(path)
+        if value is not None:
+            return value, "Live"
+        if time.time() - Path(path).stat().st_mtime > 8:
+            return None, "Stale · no update for 8 seconds"
+        return None, "Waiting for valid frame times"
+    except PermissionError:
+        return None, "File locked or unreadable · enable shared reading in the exporter"
+    except FileNotFoundError:
+        return None, "File missing · choose a new file"
+    except (ValueError, csv.Error, StopIteration, OSError):
+        return None, "Cannot read frame data"
+
+
 def frame_rate(path):
     """Read a small recent tail, grouping frame durations by process and swap chain."""
     path = Path(path)
@@ -121,6 +138,7 @@ def hardware(node, branch="", result=None):
 
 def local_hardware(running):
     """Only contact an existing local sensor provider when the app is running."""
+    result = {}
     for provider in ("LibreHardwareMonitor", "OpenHardwareMonitor"):
         if provider.lower() + ".exe" not in running:
             continue
@@ -133,7 +151,10 @@ def local_hardware(running):
             sensors = {}
             for row in svc.ExecQuery("SELECT Name,SensorType,Value FROM Sensor"):
                 collect_sensor(sensors, row.SensorType, row.Name, row.Value)
-            return sensors
+            for key, value in sensors.items():
+                result.setdefault(key, value)
+        except (pythoncom.com_error, OSError):
+            continue
         finally:
             pythoncom.CoUninitialize()
-    return {}
+    return result

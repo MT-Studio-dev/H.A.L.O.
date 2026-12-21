@@ -117,7 +117,13 @@ export function MonitorPage({ metric }: { metric: Metric }) {
             ))}
           </div>
         )}
-        {key === 'fanRpm' && d.fanRpm != null && <small>Fastest reported fan · rpm</small>}
+        {key === 'fanRpm' && d.fanRpm != null && (
+          <small>Fastest reported fan{d.fanSource ? ' · ' + d.fanSource : ''}</small>
+        )}
+        {key === 'cpuTemp' && d.cpuTempSource && <small>{d.cpuTempSource}</small>}
+        {key === 'fps' && d.fpsSource && (
+          <small>{[d.fpsApp, d.fpsSource].filter(Boolean).join(' · ')}</small>
+        )}
         {key === 'cpuClock' && (
           <small>
             Clock speed reported by Windows or your sensor provider. Windows can return the base
@@ -167,6 +173,11 @@ export function MonitorPage({ metric }: { metric: Metric }) {
         <div className="line">
           CPU temperature<b>{d.cpuTemp == null ? 'Unavailable' : fmt(d.cpuTemp) + ' °C'}</b>
         </div>
+        {d.cpuTempSource && <small>{d.cpuTempSource}</small>}
+        <div className="line">
+          Frame rate<b>{d.fps == null ? 'Unavailable' : fmt(d.fps, 1) + ' fps'}</b>
+        </div>
+        {d.fpsSource && <small>{[d.fpsApp, d.fpsSource].filter(Boolean).join(' · ')}</small>}
         <h4>{d.gpuName || 'Graphics'}</h4>
         <div className="line">
           Graphics clock<b>{fmt(d.gpuClock)} MHz</b>

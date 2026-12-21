@@ -1,4 +1,4 @@
-# H.A.L.O. · MT Studio · 0.2.3
+# H.A.L.O. · MT Studio · 0.2.4
 
 An iPhone-first desk display for a Windows PC. Android Chrome uses the same interface. Orbit is the default theme. The Windows app includes the built web client and runs in the signed-in user's session.
 
@@ -53,8 +53,11 @@ An iPhone-first desk display for a Windows PC. Android Chrome uses the same inte
 
 - On the phone, tap a dock tile to view its history. **Monitor → Sensors** adds PC battery, VRAM usage, GPU power, fastest fan and CPU/GPU clock speeds. Choose **1 minute** or **6 minutes** to see the low, average and peak for the available readings. The graph leaves gaps when readings drop out. The battery belongs to the Windows PC.
 - In **Settings → Dashboard**, choose **Overview** or **Gaming**. Edit the current orientation and check the preview. Use **Copy from portrait** or **Copy from landscape** to start from the other layout. Changes stay separate after copying. On compact displays clock tiles show GHz and the detailed monitor shows MHz.
-- Select **Sensors** in the Windows window for current hardware availability and FPS file selection. Windows can report the base CPU frequency. Supported NVIDIA cards may supply temperature, load, VRAM, clock speed, power and fan percentage. Fan RPM needs a separate reading.
-- The agent looks for an already running LibreHardwareMonitor or Open Hardware Monitor WMI provider on the PC. A local hardware JSON feed can supplement it. For CPU temperature the agent uses the highest available CPU package or core reading from the selected source. Missing sensors remain unavailable. H.A.L.O. installs no drivers and does not require administrator rights.
+- Open **Sensors** in the Windows agent to see the source for each reading. On the phone choose **Monitor → Performance → CPU temp** or **FPS**. Choose **Monitor → Sensors → Fan** for the fastest reported fan. The hardware section lists individual fans. Windows can report the base CPU frequency.
+- **FrameView** builds use the NVIDIA FrameView SDK already installed on the PC. It can start the NVIDIA service on demand for CPU package temperature, GPU fan RPM and application FPS. Clear **Use NVIDIA FrameView for this session** to pause the reader.
+- **Live game FPS** follows the foreground app. Launch a game and select its running process in the Windows picker to keep tracking it in the background. Pick it again after restarting the game. The reader waits for five seconds of continuous samples. The phone receives the selected app name and frame rate. Menus, minimized windows and unsupported games may give missing or inaccurate driver readings. A fresh FPS file takes priority.
+- **Hardware monitors** can provide CPU package and core temperatures and fan RPM through LibreHardwareMonitor, Open Hardware Monitor or a local JSON feed. NVIDIA driver fan percentages stay separate from RPM. Missing sensors remain unavailable.
+- **ASUS laptops** can try **Sensors → Read ASUS fans**. Windows may require approval for a separate PowerShell reader that queries [ASUS fan status](https://github.com/seerge/g-helper/discussions/4385) through WMI. It reports speeds in local memory and has no fan controls. It exits on failure, **Stop ASUS reader**, or quitting H.A.L.O. Some models do not expose RPM. Keep the main app running as a standard user.
 - For game FPS select an updating single-game [PresentMon CSV](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) with a **MsBetweenPresents** or **FrameTime** column in milliseconds. H.A.L.O. calculates an estimate from up to 120 frame intervals for the most frequent swap chain in the recent sample. It also accepts a local JSON file such as `{"fps": 90}`. The file must be refreshed within eight seconds. **Clear file** stops using it. Only the resulting FPS is shared with the phone.
 - Sleep, restart and shutdown require a separate device permission and a fresh confirmation. A countdown shows when the request expires. Cancel to leave the PC unchanged.
 
@@ -154,6 +157,8 @@ npm.cmd ci
 npm.cmd run build
 & $python -m agent.desktop
 ```
+
+For a local build with the optional NVIDIA adapter, use the x64 Visual Studio C++ build tools and the installed FrameView SDK. Append `-FrameView` to the packaging command. This compiles the helper against the local SDK. The package does not copy the vendor DLL or drivers. Keep SDK builds local until you have reviewed distribution rights. Builds without this switch support hardware monitors and FPS files.
 
 For a console-only run, use `python -m agent.host` from the environment. It prints a short-lived code. The development Vite server by itself has no Windows backend.
 

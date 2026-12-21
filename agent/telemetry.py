@@ -30,7 +30,13 @@ def read_gpu():
 
 def gpu_data(gpu):
     mem = safe(lambda: nv.nvmlDeviceGetMemoryInfo(gpu))
+    fans = []
+    if safe(lambda: nv.nvmlDeviceGetNumFans(gpu), 0):
+        speed = safe(lambda: nv.nvmlDeviceGetFanSpeedRPM(gpu))
+        if speed is not None and 0 <= speed <= 40000:
+            fans.append({"name": "GPU fan 1", "rpm": speed})
     return {
+        **({"fans": fans} if fans else {}),
         "gpu": safe(lambda: nv.nvmlDeviceGetUtilizationRates(gpu).gpu),
         "gpuName": safe(lambda: nv.nvmlDeviceGetName(gpu)),
         "gpuTemp": safe(

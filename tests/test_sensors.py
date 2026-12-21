@@ -4,7 +4,7 @@ import time
 from types import SimpleNamespace
 
 from agent import telemetry
-from agent.sensors import frame_rate, hardware
+from agent.sensors import fps_file_sample, frame_rate, hardware
 from agent.server import HISTORY_KEYS, merge_hardware
 from agent.store import Store
 
@@ -79,6 +79,24 @@ def test_presentmon_recent_complete_frames_and_expiry(tmp_path):
         ts = time.time() + sec
         os.utime(settings, (ts, ts))
         assert frame_rate(settings) is None
+
+
+def test_file_status_does_not_disclose_paths(tmp_path, monkeypatch):
+    file = tmp_path / "private.json"
+    assert "missing" in fps_file_sample(file)[1]
+    file.write_text('{"fps":')
+    assert fps_file_sample(file)[0] is None
+    file.write_text('{"fps": 65}')
+    assert fps_file_sample(file) == (65, "Live")
+    os.utime(file, (1, 1))
+    assert "Stale" in fps_file_sample(file)[1]
+
+    def locked(*args):
+        raise PermissionError(str(file))
+
+    monkeypatch.setattr("agent.sensors.frame_rate", locked)
+    _, message = fps_file_sample(file)
+    assert "locked" in message and "private" not in message
 
 
 def test_file_selection_preserves_unrelated_settings(tmp_path):

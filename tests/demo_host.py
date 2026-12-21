@@ -39,6 +39,10 @@ if __name__ == "__main__":
             "gpuTemp": 46,
             "gpuClock": 1680,
             "gpuPower": 31,
+            "cpuTemp": 61,
+            "cpuTempSource": "NVIDIA FrameView",
+            "fans": [{"name": "CPU fan", "rpm": 2200}],
+            "fanSource": "ASUS WMI",
         }
         windows.outputs = lambda: {"speakers": "Demo speakers"}
         windows.applications = lambda _cfg: {"Notepad": "demo"}

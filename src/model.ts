@@ -64,10 +64,10 @@ export const units: Record<Metric, string> = {
 }
 export const sensorHelp: Partial<Record<Metric, string>> = {
   cpuTemp:
-    'Run LibreHardwareMonitor on the PC with a working WMI provider or configure its local JSON feed. CPU package and core temperatures are supported.',
+    'Check Sensors on Windows. Use NVIDIA FrameView or a hardware monitor that reports CPU package or core temperatures.',
   fanRpm:
-    'Run a supported hardware monitor on the PC. Fan speed appears only when the hardware exposes RPM.',
-  fps: 'In the H.A.L.O. window on Windows, choose Sensors → Choose FPS file. Select an updating PresentMon CSV or FPS JSON file.',
+    'No fan reports RPM. Check your hardware monitor on the PC. A fan percentage cannot be converted to RPM.',
+  fps: 'Start a game and select its process in Sensors on Windows, or choose a live PresentMon CSV or FPS JSON file.',
   gpuPower: 'This GPU or driver is not reporting power draw.',
   battery: 'The PC has no battery reading available.',
   gpuTemp: 'GPU temperature requires driver or hardware monitor support.',
@@ -180,6 +180,10 @@ export type Data = Point & {
   vram?: number
   vramTotal?: number
   gpuFan?: number
+  cpuTempSource?: string
+  fpsSource?: string
+  fpsApp?: string
+  fanSource?: string
   ping?: number
   read: number
   write: number

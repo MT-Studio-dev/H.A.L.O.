@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import VERSION, weather, windows
+from .frameview import FrameView
 from .integrations import Integrations
 from .store import ROOT, SESSION_SECONDS
 from .telemetry import Monitor, safe
@@ -112,17 +113,43 @@ HISTORY_KEYS = (
 
 
 def merge_hardware(values, hw):
-    # Prefer values read directly from the GPU driver. Fresh external data may
-    # fill in missing readings and replace Windows' nominal CPU frequency.
-    for key in ("local", "values"):
-        extra = hw.get(key) or {}
-        for name, value in extra.items():
+    # RPM and fan duty percentage are different measurements. Keep them distinct.
+    if values.get("fans"):
+        values.setdefault("fanSource", "NVIDIA driver")
+    sources = (
+        ("local", "Hardware Monitor"),
+        ("values", "Hardware feed"),
+        ("frameview", "NVIDIA FrameView"),
+    )
+    for key, label in sources:
+        for name, value in (hw.get(key) or {}).items():
+            if name == "fpsApp":
+                continue
             if values.get(name) is None or name == "cpuClock":
                 values[name] = value
+                if name == "cpuTemp":
+                    values["cpuTempSource"] = label
+                if name == "fps":
+                    values["fpsSource"] = label
+                    if hw[key].get("fpsApp"):
+                        values["fpsApp"] = hw[key]["fpsApp"]
+                if name == "fans" and value:
+                    values["fanSource"] = label
+    asus = hw.get("asus") or {}
+    if asus.get("fans"):
+        fans = {f["name"]: f for f in values.get("fans", [])}
+        fans.update({f["name"]: f for f in asus["fans"]})
+        values["fans"] = list(fans.values())
+        values["fanSource"] = (
+            "ASUS WMI"
+            if len(fans) == len(asus["fans"])
+            else "ASUS WMI + " + values["fanSource"]
+        )
     if values.get("fans"):
         values["fanRpm"] = max(f["rpm"] for f in values["fans"])
     if hw.get("fps") is not None:
-        values["fps"] = hw["fps"]
+        values.update(fps=hw["fps"], fpsSource="FPS file")
+        values.pop("fpsApp", None)
     values["ping"] = hw.get("ping")
     return values
 
@@ -133,6 +160,8 @@ class Live:
         self.apps = windows.applications(cfg)
         self.monitor = Monitor(cfg)
         self.links = Integrations(cfg)
+        self.frameview = FrameView()
+        self.asus = {}
         self.values = {}
         self.stamp = 0
         self.history = deque(maxlen=180)
@@ -159,7 +188,14 @@ class Live:
             start = time.monotonic()
             try:
                 values = await asyncio.to_thread(self.monitor.sample, False)
-                merge_hardware(values, self.links.hw)
+                merge_hardware(
+                    values,
+                    {
+                        **self.links.hw,
+                        "asus": self.asus,
+                        "frameview": self.frameview.readings(),
+                    },
+                )
                 self.history.append({key: values.get(key) for key in HISTORY_KEYS})
                 self.values = values
                 self.stamp = time.monotonic()
@@ -201,7 +237,13 @@ def make_app(store, origin, live=None):
     async def lifespan(app):
         tasks = [
             asyncio.create_task(job())
-            for job in (live.collect, live.scan_details, live.player, live.links.run)
+            for job in (
+                live.collect,
+                live.scan_details,
+                live.player,
+                live.links.run,
+                live.frameview.run,
+            )
         ]
         try:
             yield

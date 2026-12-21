@@ -21,6 +21,8 @@ from PyInstaller.archive.readers import CArchiveReader
 root = Path(argv[1])
 archive = CArchiveReader(argv[2])
 files = {k.replace(chr(92), "/"): k for k in archive.toc}
+if any(Path(f).name.lower() in {"fvsdk_x64.dll", "presentmon_x64.exe", "frameviewkmd.sys"} for f in files):
+    raise SystemExit("Do not include vendor binaries in a H.A.L.O. build")
 assets = [p for p in (root / "dist").rglob("*") if p.is_file()]
 if not (root / "dist/index.html").is_file():
     raise SystemExit("Build the frontend first")
