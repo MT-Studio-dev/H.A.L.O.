@@ -10,6 +10,7 @@ from wakeonlan import send_magic_packet
 
 from .sensors import fps_file_sample, hardware, local_hardware
 from .weather import Coordinates, Forecasts
+from .workspace import watch_workspace
 
 log = logging.getLogger(__name__)
 
@@ -119,14 +120,6 @@ class Integrations:
                             target[key] = None
                         await asyncio.sleep(period)
 
-                async def health(url):
-                    t = time.monotonic()
-                    async with http.stream("GET", url) as response:
-                        return {
-                            "ms": round((time.monotonic() - t) * 1000),
-                            "code": response.status_code,
-                        }
-
                 async def weather():
                     # Keep the compact summary for paired displays still running v0.1.
                     result = await self.forecasts.get(
@@ -142,36 +135,6 @@ class Integrations:
                             "temperature_2m_max": [d["max"] for d in days],
                             "temperature_2m_min": [d["min"] for d in days],
                         },
-                    }
-
-                async def github():
-                    repo = cfg["github"]
-                    headers = (
-                        {"Authorization": "Bearer " + cfg["github_token"]}
-                        if cfg.get("github_token")
-                        else {}
-                    )
-                    base = "https://api.github.com/repos/" + quote(repo, safe="/")
-                    res = (
-                        (await http.get(base, headers=headers))
-                        .raise_for_status()
-                        .json()
-                    )
-                    events = (
-                        (await http.get(base + "/events?per_page=4", headers=headers))
-                        .raise_for_status()
-                        .json()
-                    )
-                    return {
-                        "name": repo,
-                        "issues": res["open_issues_count"],
-                        "stars": res["stargazers_count"],
-                        "events": [
-                            e["actor"]["login"]
-                            + " · "
-                            + e["type"].removesuffix("Event")
-                            for e in events
-                        ],
                     }
 
                 async def sensors():
@@ -207,16 +170,16 @@ class Integrations:
                     )
                     return r.raise_for_status().json()["state"]
 
-                jobs = [
-                    poll(n, self.data["services"], lambda url=url: health(url), 15)
-                    for n, url in cfg.get("services", {}).items()
-                ]
-                for key, func, delay in [
-                    ("github", github, 300),
-                    ("obs", lambda: asyncio.to_thread(obs, cfg["obs"], "status"), 10),
-                ]:
-                    if cfg.get(key):
-                        jobs.append(poll(key, self.data, func, delay))
+                jobs = [watch_workspace(cfg, self.data, http)]
+                if cfg.get("obs"):
+                    jobs.append(
+                        poll(
+                            "obs",
+                            self.data,
+                            lambda: asyncio.to_thread(obs, cfg["obs"], "status"),
+                            10,
+                        )
+                    )
                 if self.place:
                     jobs.append(poll("weather", self.data, weather, 300))
                 jobs.append(poll("local", self.hw, local_sensors, 6))

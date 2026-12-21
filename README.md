@@ -1,4 +1,4 @@
-# H.A.L.O. · MT Studio · 0.2.4
+# H.A.L.O. · MT Studio · 0.3.0-dev.1
 
 An iPhone-first desk display for a Windows PC. Android Chrome uses the same interface. Orbit is the default theme. The Windows app includes the built web client and runs in the signed-in user's session.
 
@@ -97,7 +97,17 @@ Share access only with a phone you trust. The clipboard and screenshots may incl
 
 Select **Data folder** to open `%LOCALAPPDATA%\MT Studio\HALO`. The configuration, session hashes, action log, **Inbox**, **Outbox**, current logs and local TLS keys live there. Only put files intended for paired devices in **Outbox**. Phone uploads arrive in **Inbox** with a 32 MiB per-file limit and a 1 GiB inbox threshold. Existing names are preserved. Review files before opening them.
 
-To enable an integration, quit the agent, edit **config.json** in that folder, then restart and select the connection again. Keep secrets out of the source project and the phone. The following examples illustrate individual keys. Use only the ones you need, with your own addresses and credentials. All external services start disabled.
+### Service health and repository activity
+
+Open **Services** in the Windows agent. Enter a service name and the URL of a trusted read-only endpoint. For example, if Kitna is running on your PC and exposes a health route, enter its name and actual health URL. Select **Add or update** for each service, then **Save services**. Select a row to edit it or remove it. The agent checks HTTP endpoints every 15 seconds. Redirects are reported without following them. A failed check appears as offline.
+
+Enter a GitHub repository as **owner/repository** to show stars, open items and recent activity. Leave the field blank to disable it. Repository checks run every five minutes. A previously configured token stays in the local configuration. To switch repositories with a token, update both together in the configuration file while the app is closed.
+
+The dock updates automatically. Devices with **Connected services** access can see names, response codes, latency and repository activity in **Tools → Developer**. Endpoint URLs and API tokens stay on the PC. Keep credentials out of names and URLs.
+
+### Other integrations
+
+To enable another integration, quit the agent, edit **config.json** in that folder, then restart and select the connection again. Keep secrets out of the source project and the phone. The following examples illustrate individual keys. Use only the ones you need, with your own addresses and credentials. All external services start disabled.
 
 ```json
 {

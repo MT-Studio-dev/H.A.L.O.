@@ -13,6 +13,10 @@ if __name__ == "__main__":
         store = Store(Path(folder))
         store.cfg.update(
             name="Studio PC",
+            services={
+                "Dock health": "http://127.0.0.1:18765/",
+                "Protected demo": "http://127.0.0.1:18765/api/v1/status",
+            },
             weather=[12.97, 77.59],
             weather_name="Bengaluru",
             weather_region="Karnataka, India",

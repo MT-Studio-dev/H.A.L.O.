@@ -97,6 +97,33 @@ def tk_app():
     gc.collect()
 
 
+def test_workspace_editor_add_remove_cancel_and_save(tmp_path, tk_app):
+    panel = SimpleNamespace(root=tk_app, store=Store(tmp_path), server=None)
+    editor = desktop.ServiceEditor(panel)
+    editor.withdraw()
+    editor.name.insert(0, "Local")
+    editor.url.insert(0, "http://127.0.0.1:9000/health")
+    assert editor.apply()
+    editor.repo.insert(0, "team/dock")
+    editor.save()
+    assert panel.store.cfg["services"] == {"Local": "http://127.0.0.1:9000/health"}
+    assert panel.store.cfg["github"] == "team/dock"
+    editor = desktop.ServiceEditor(panel)
+    editor.withdraw()
+    editor.checks.selection_set("0")
+    editor.load(None)
+    editor.remove()
+    editor.destroy()
+    assert "Local" in panel.store.cfg["services"]
+    editor = desktop.ServiceEditor(panel)
+    editor.withdraw()
+    editor.checks.selection_set("0")
+    editor.load(None)
+    editor.remove()
+    editor.save()
+    assert not panel.store.cfg["services"]
+
+
 def test_phone_setup_dialog_switches_links_and_stops_on_close(tmp_path, tk_app):
     ip = "127.0.0.1"
     certificates(tmp_path, ip)

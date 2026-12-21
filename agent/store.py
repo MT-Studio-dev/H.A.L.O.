@@ -11,6 +11,8 @@ from collections import defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 
+from .workspace import workspace_settings
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(
     os.getenv("HALO_DATA", Path(os.environ["LOCALAPPDATA"]) / "MT Studio" / "HALO")
@@ -51,7 +53,6 @@ class Store:
 
     def set_fps_file(self, file):
         """Change only the local file selected in the Windows panel."""
-        path = self.folder / "config.json"
         if file:
             choice = Path(file)
             if (
@@ -60,16 +61,40 @@ class Store:
                 or not choice.is_file()
             ):
                 raise ValueError("Choose an existing CSV or JSON file.")
+        self.update_settings({"fps_file": file})
+
+    def set_workspace(self, services, repo):
+        self.update_settings(workspace_settings(services, repo))
+
+    def update_settings(self, changes):
+        """Update only the fields edited in Windows, preserving unrelated configuration."""
+        path = self.folder / "config.json"
         with self.lock:
             settings = json.loads(path.read_text(encoding="utf-8-sig"))
-            settings["fps_file"] = file
-            tmp = path.with_suffix(".fps.tmp")
+            if not isinstance(settings, dict):
+                raise TypeError("Check the format of config.json.")
+            if "github" in changes:
+                for key in ("services", "github"):
+                    if settings.get(key) != self.cfg.get(key):
+                        raise ValueError(
+                            "Service settings changed on disk. Reopen H.A.L.O. to load the latest settings."
+                        )
+                if (
+                    settings.get("github_token")
+                    and changes["github"]
+                    and changes["github"] != settings.get("github")
+                ):
+                    raise ValueError(
+                        "A GitHub token is configured. Change the repository and token together in config.json."
+                    )
+            settings.update(changes)
+            tmp = path.with_suffix(".settings.tmp")
             tmp.write_text(
                 json.dumps(settings, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
             tmp.replace(path)
-            self.cfg["fps_file"] = file
+            self.cfg.update(changes)
 
     def sql(self, query, *params):
         with closing(sqlite3.connect(self.db)) as db, db:

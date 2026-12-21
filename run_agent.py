@@ -77,6 +77,17 @@ def check():
                         ]
                         client.post("/api/v1/forget", json={}).raise_for_status()
                         results["revoked"] = not panel.store.devices()
+                    from agent.desktop import ServiceEditor
+
+                    services = ServiceEditor(panel)
+                    services.withdraw()
+                    services.name.insert(0, "Local test")
+                    services.url.insert(0, "http://127.0.0.1:8765/")
+                    services.save()
+                    results["services"] = panel.store.cfg["services"] == {
+                        "Local test": "http://127.0.0.1:8765/"
+                    }
+                    panel.store.set_workspace({}, "")
                     panel.show_sensors()
                     panel.sensor_panel.withdraw()
                     name = phone_name(Path(folder))

@@ -31,6 +31,7 @@ from .host import (
 )
 from .phone_setup import TAILSCALE, CertificateDownload, saved_serve, serve_origin
 from .store import DATA, ROOT, SESSION_SECONDS, Store
+from .workspace import workspace_settings
 
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
 log = logging.getLogger(__name__)
@@ -40,6 +41,195 @@ ACCESS = {
     "share": "Files, clipboard & screenshots",
     "integrations": "Connected services",
 }
+
+
+class ServiceEditor(tk.Toplevel):
+    """PC-only workspace configuration. Never expose endpoint URLs to a display."""
+
+    def __init__(self, panel):
+        super().__init__(panel.root)
+        self.panel = panel
+        self.services = dict(panel.store.cfg.get("services") or {})
+        self.selected = None
+        self.title("H.A.L.O.  ·  Connected services")
+        self.configure(bg=BG, padx=20, pady=15)
+        self.transient(panel.root)
+        self.resizable(False, False)
+        self.grab_set()
+        self.bind("<Escape>", lambda _event: self.destroy())
+
+        def caption(text, color=MUTED, size=10):
+            widget = tk.Label(
+                self,
+                text=text,
+                fg=color,
+                bg=BG,
+                justify="left",
+                anchor="w",
+                wraplength=466,
+                font=("Segoe UI", size),
+            )
+            widget.pack(fill="x", pady=(0, 5))
+            return widget
+
+        def entry():
+            value = tk.Entry(
+                self,
+                width=51,
+                bg=PANEL,
+                fg=FG,
+                relief="flat",
+                insertbackground=MINT,
+                font=("Segoe UI", 11),
+            )
+            value.pack(fill="x", ipady=5, pady=(0, 8))
+            return value
+
+        def action(row, label, fn, primary=False):
+            tk.Button(
+                row,
+                text=label,
+                command=fn,
+                bg=MINT if primary else PANEL,
+                fg=BG if primary else FG,
+                relief="flat",
+                padx=11,
+                pady=5,
+                font=("Segoe UI Semibold", 10),
+            ).pack(side="left", padx=(0, 7))
+
+        caption("Connected services", MINT, 15)
+        caption(
+            "Use trusted, read-only health URLs. Phones with Connected services access see names, response codes and timing. Keep passwords out of URLs."
+        )
+        self.checks = ttk.Treeview(
+            self,
+            columns=("name", "result"),
+            show="headings",
+            height=4,
+            selectmode="browse",
+        )
+        for key, title, width in [
+            ("name", "Service", 265),
+            ("result", "Last check", 180),
+        ]:
+            self.checks.heading(key, text=title, anchor="w")
+            self.checks.column(key, width=width, anchor="w")
+        self.checks.pack(fill="x", pady=(4, 8))
+        self.checks.bind("<<TreeviewSelect>>", self.load)
+        caption("Service name")
+        self.name = entry()
+        caption("Health URL   ·   Example   http://127.0.0.1:8080/health")
+        self.url = entry()
+        buttons = tk.Frame(self, bg=BG)
+        buttons.pack(fill="x", pady=(0, 12))
+        action(buttons, "Add or update", self.apply)
+        action(buttons, "New", self.clear)
+        action(buttons, "Remove", self.remove)
+        caption("GitHub repository   ·   owner/repository")
+        self.repo = entry()
+        self.repo.insert(0, panel.store.cfg.get("github") or "")
+        self.git = caption("")
+        self.message = caption(
+            "Save to start checking. Leave GitHub blank to disable it.", MINT
+        )
+        footer = tk.Frame(self, bg=BG)
+        footer.pack(fill="x")
+        action(footer, "Save services", self.save, True)
+        action(footer, "Cancel", self.destroy)
+        self.populate()
+        self.refresh()
+
+    def populate(self):
+        self.checks.delete(*self.checks.get_children())
+        for i, name in enumerate(self.services):
+            self.checks.insert("", "end", iid=str(i), values=(name, "Waiting"))
+
+    def clear(self):
+        self.selected = None
+        self.checks.selection_remove(*self.checks.selection())
+        for field in (self.name, self.url):
+            field.delete(0, "end")
+
+    def load(self, _event):
+        rows = self.checks.selection()
+        if not rows:
+            return
+        self.selected = list(self.services)[int(rows[0])]
+        for field, value in (
+            (self.name, self.selected),
+            (self.url, self.services[self.selected]),
+        ):
+            field.delete(0, "end")
+            field.insert(0, value)
+
+    def remove(self):
+        if self.selected is None:
+            self.message.configure(text="Select a service in the list first.")
+            return
+        del self.services[self.selected]
+        self.clear()
+        self.populate()
+        self.message.configure(text="Removed from this list. Save to apply.")
+
+    def apply(self):
+        proposed = self.services.copy()
+        if self.selected is not None:
+            proposed.pop(self.selected)
+        name = self.name.get().strip()
+        if name in proposed:
+            self.message.configure(text="Select the existing service to edit it.")
+            return False
+        proposed[name] = self.url.get()
+        try:
+            self.services = workspace_settings(proposed, "")["services"]
+        except ValueError as exc:
+            self.message.configure(text=str(exc))
+            return False
+        self.clear()
+        self.populate()
+        self.message.configure(
+            text="Ready to save. Changes apply to connected displays."
+        )
+        return True
+
+    def save(self):
+        if (self.name.get() or self.url.get()) and not self.apply():
+            return
+        try:
+            self.panel.store.set_workspace(self.services, self.repo.get())
+        except (OSError, TypeError, ValueError) as exc:
+            self.message.configure(text=str(exc))
+            return
+        self.destroy()
+
+    def refresh(self):
+        server = self.panel.server
+        live = server.config.app.state.live if server and server.started else None
+        data = live.links.data if live else {}
+        cfg = self.panel.store.cfg
+        for i, (name, url) in enumerate(self.services.items()):
+            results = data.get("services", {})
+            status = "Waiting"
+            if url != (cfg.get("services") or {}).get(name):
+                status = "Unsaved"
+            elif name in results:
+                value = results[name]
+                status = f"{value['code']}  ·  {value['ms']} ms" if value else "Offline"
+            self.checks.set(str(i), "result", status)
+        repo = data.get("github")
+        self.git.configure(
+            text=(
+                f"GitHub   ·   {repo['stars']} stars  ·  {repo['issues']} open"
+                if repo
+                else "GitHub unavailable"
+                if "github" in data
+                else "GitHub   ·   Waiting"
+                if cfg.get("github")
+                else "GitHub is off"
+            )
+        )
+        self.after(1500, self.refresh)
 
 
 class PermissionEditor(tk.Toplevel):
@@ -339,7 +529,12 @@ class Panel:
                 cursor="hand2",
             )
 
-        label("H.A.L.O.   /   Windows agent", 16, MINT).pack(fill="x")
+        heading = tk.Frame(root, bg=BG)
+        heading.pack(fill="x")
+        label("H.A.L.O.   /   Windows agent", 16, MINT, heading).pack(side="left")
+        button(heading, "Services", lambda: ServiceEditor(self)).pack(
+            side="right", padx=(8, 0)
+        )
         label("Connection", 10, MUTED).pack(fill="x", pady=(12, 4))
         line = tk.Frame(root, bg=BG)
         line.pack(fill="x")
@@ -575,7 +770,7 @@ class Panel:
                     links = self.server.config.app.state.live.links
                     links.fps_status = ""
                     links.hw.pop("fps", None)
-            except (ValueError, OSError):
+            except (ValueError, TypeError, OSError):
                 messagebox.showerror(
                     "Frame data",
                     "Could not save that file. Check your selection and config.json.",

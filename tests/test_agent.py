@@ -1,5 +1,7 @@
 import ssl
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock
 
 import pytest
@@ -48,6 +50,52 @@ def pair(store, client, grants=GRANTS):
     assert "HttpOnly" in r.headers["set-cookie"]
     assert "Secure" in r.headers["set-cookie"]
     assert client.post(API + "/pair", json=data).status_code == 401
+
+
+def test_live_service_changes_stay_private_and_telemetry_continues(dock):
+    store, client, fake = dock
+    pair(store, client, ["integrations"])
+
+    class LocalHealth(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(204 if self.path == "/private-check" else 503)
+            self.end_headers()
+
+        def log_message(self, *args):
+            return
+
+    with HTTPServer(("127.0.0.1", 0), LocalHealth) as http:
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{http.server_port}"
+            with client.websocket_connect(WS_URL) as ws:
+                initial = ws.receive_json()
+                store.set_workspace(
+                    {"App": url + "/private-check", "Offline": url + "/error"}, ""
+                )
+                for _ in range(4):
+                    sample = ws.receive_json()
+                    checks = sample["links"]["services"]
+                    if len(checks) == 2:
+                        break
+                assert sample["time"] > initial["time"]
+                assert checks["App"]["code"] == 204 and checks["Offline"]["code"] == 503
+                assert "private-check" not in str(sample)
+                assert url not in str(sample)
+                store.set_workspace({}, "")
+                for _ in range(4):
+                    after = ws.receive_json()
+                    if not after["links"]["services"]:
+                        break
+                assert after["time"] > sample["time"] and not after["links"]["services"]
+                row = store.devices()[0]
+                assert store.update_grants(row["id"], [], row["grants"])
+                assert "links" not in client.get(API + "/metrics").json()
+                assert not fake.called
+        finally:
+            http.shutdown()
+            worker.join(3)
 
 
 def test_connection_check_requires_active_pairing(dock):

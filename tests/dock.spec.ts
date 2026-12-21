@@ -273,6 +273,20 @@ test('desk layout respects iPhone safe areas, sensor cards and power expiry', as
   expect(requests).toEqual([])
 })
 
+test('workspace shows healthy and unavailable services without endpoint details', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await page.getByRole('button', { name: 'Pair display' }).click()
+  await page.getByRole('button', { name: 'Tools · Workspace' }).click()
+  const row = (name: string) => page.locator('.line').filter({ hasText: name })
+  await expect(row('Dock health')).toContainText('200 ·', { timeout: 24000 })
+  await expect(row('Protected demo')).toContainText('401 ·', { timeout: 24000 })
+  await expect(page.locator('body')).not.toContainText('/api/v1/status')
+  await expect(page.locator('.host .off')).toHaveCount(0)
+})
+
 test('a live permission change refreshes the dock without another code', async ({ page }) => {
   const by = (name: string) => page.getByRole('button', { name, exact: true })
   const name = 'Access-' + randomBytes(6).toString('hex')

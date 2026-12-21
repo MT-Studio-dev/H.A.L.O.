@@ -516,7 +516,7 @@ export function Health() {
         <p>GitHub unavailable.</p>
       ) : null}
       {!Object.keys(links?.services || {}).length && links?.github === undefined && (
-        <p>Add service URLs or a GitHub repository in the PC’s config.json and reconnect.</p>
+        <p>Open Services in the Windows app to add a health check or GitHub repository.</p>
       )}
     </div>
   )
