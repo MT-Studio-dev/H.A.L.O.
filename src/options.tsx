@@ -26,8 +26,9 @@ import {
   type Theme,
   type Metric,
   type Task,
+  type CalendarEvent,
 } from './model'
-import { Box, FocusTimer, Health, useDock } from './ui'
+import { Box, FocusTimer, Health, Media, useDock } from './ui'
 import { WeatherCard } from './weather'
 
 function Network() {
@@ -88,12 +89,86 @@ function Network() {
     </div>
   )
 }
+function localDate(d: Date) {
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, '0'),
+    String(d.getDate()).padStart(2, '0'),
+  ].join('-')
+}
+function onDate(event: CalendarEvent, day: string) {
+  if (event.allDay) return event.start <= day && day < event.end
+  const start = new Date(event.start)
+  const finish = new Date(Math.max(+start, Date.parse(event.end) - 1))
+  return localDate(start) <= day && day <= localDate(finish)
+}
+
+function Agenda({ day }: { day: string }) {
+  const { data, now, live, s } = useDock()
+  const agenda = data?.links?.agenda
+  if (agenda === undefined) return null
+  if (agenda === null) return <small>Calendar unavailable. Check the file on Windows.</small>
+  const events = agenda.events.filter((e) =>
+    day
+      ? onDate(e, day)
+      : e.allDay
+        ? e.end > localDate(now)
+        : Date.parse(e.end) >= now.getTime() || Date.parse(e.start) >= now.getTime(),
+  )
+  const date = (e: CalendarEvent) => new Date(e.allDay ? e.start + 'T12:00' : e.start)
+  const time = (stamp: string) =>
+    new Date(stamp).toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: !s.hour24,
+    })
+  return (
+    <section className="agendaList" aria-label="PC calendar">
+      <div className="line">
+        <strong>{day ? 'On this day' : 'Coming up'}</strong>
+        <small>{live ? 'PC calendar' : 'Offline'}</small>
+      </div>
+      {events.slice(0, day ? 50 : 5).map((e, i) => (
+        <div className="agendaItem" key={i}>
+          <time dateTime={e.start}>
+            {date(e).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+          </time>
+          <span>
+            {e.title}
+            <small>
+              {e.allDay
+                ? 'All day'
+                : time(e.start) + (e.end === e.start ? '' : ' – ' + time(e.end))}
+            </small>
+          </span>
+        </div>
+      ))}
+      {!events.length && (
+        <small>
+          {day && (day > agenda.until || day < localDate(now))
+            ? 'This date is outside the 14-day calendar.'
+            : 'No events to show.'}
+        </small>
+      )}
+      {agenda.more && <small>Showing the first 50 events in the next 14 days.</small>}
+    </section>
+  )
+}
+
 export function Workspace() {
   const { s, update, now, data, info, can, run, ask } = useDock()
   const [item, text] = useState(''),
     [due, date] = useState('')
   const [month, setMonth] = useState(new Date(now.getFullYear(), now.getMonth(), 1))
   const [day, setDay] = useState('')
+  const [editing, editTask] = useState<number | null>(null)
+  const resetTask = () => {
+    editTask(null)
+    text('')
+    date('')
+    setDay('')
+  }
+  const events = data?.links?.agenda?.events || []
   const y = month.getFullYear(),
     m = month.getMonth()
   const allDays = Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, i) => i + 1)
@@ -109,35 +184,50 @@ export function Workspace() {
         })
       : ''
   return (
-    <div className="columns">
-      <Box
-        title="Focus timer"
-        extra={
-          <select
-            aria-label="Timer duration"
-            value={s.focus}
-            onChange={(e) => update({ focus: +e.target.value, left: +e.target.value * 60, end: 0 })}
-          >
-            {[5, 15, 25, 45, 60].map((t) => (
-              <option key={t} value={t}>
-                {t} min
-              </option>
-            ))}
-          </select>
-        }
-      >
-        <FocusTimer />
-      </Box>
+    <div className="columns workspace">
+      <div className="stack">
+        <Box
+          title="Focus timer"
+          extra={
+            <select
+              aria-label="Timer duration"
+              value={s.focus}
+              onChange={(e) =>
+                update({ focus: +e.target.value, left: +e.target.value * 60, end: 0 })
+              }
+            >
+              {[5, 15, 25, 45, 60].map((t) => (
+                <option key={t} value={t}>
+                  {t} min
+                </option>
+              ))}
+            </select>
+          }
+        >
+          <FocusTimer />
+        </Box>
+        <Box title="Now playing">
+          <Media />
+        </Box>
+      </div>
       <Box title="Tasks & reminders">
         <form
           className="stack"
           onSubmit={(e) => {
             e.preventDefault()
             if (!item.trim()) return
-            update({ tasks: [...s.tasks, { id: Date.now(), text: item.trim(), due, done: false }] })
-            text('')
-            date('')
-            setDay('')
+            const task = { id: editing ?? Date.now(), text: item.trim(), due, done: false }
+            update({
+              tasks:
+                editing === null
+                  ? [...s.tasks, task]
+                  : s.tasks.map((t) =>
+                      t.id === editing
+                        ? { ...t, text: task.text, due, notified: t.due === due && t.notified }
+                        : t,
+                    ),
+            })
+            resetTask()
           }}
         >
           <input
@@ -153,14 +243,19 @@ export function Workspace() {
           </label>
           <button disabled={!item.trim()} type="submit">
             <Plus />
-            Add task
+            {editing === null ? 'Add task' : 'Save task'}
           </button>
+          {editing !== null && (
+            <button type="button" onClick={resetTask}>
+              Cancel edit
+            </button>
+          )}
         </form>
         {day && <button onClick={() => setDay('')}>{day} · Show all</button>}
         {s.tasks
           .filter((t) => !day || t.due.startsWith(day))
           .map((t) => (
-            <div key={t.id} className="row spread">
+            <div key={t.id} className="row taskRow">
               <label className="check">
                 <input
                   type="checkbox"
@@ -175,9 +270,22 @@ export function Workspace() {
                 </span>
               </label>
               <button
+                aria-label={'Edit task ' + t.text}
+                onClick={() => {
+                  editTask(t.id)
+                  text(t.text)
+                  date(t.due)
+                }}
+              >
+                Edit
+              </button>
+              <button
                 className="icon"
                 aria-label="Remove task"
-                onClick={() => update({ tasks: s.tasks.filter((v) => v !== t) })}
+                onClick={() => {
+                  if (editing === t.id) resetTask()
+                  update({ tasks: s.tasks.filter((v) => v !== t) })
+                }}
               >
                 <Trash2 />
               </button>
@@ -215,8 +323,10 @@ export function Workspace() {
               style={n === 1 ? { gridColumnStart: month.getDay() + 1 } : {}}
               aria-pressed={day === key(n)}
               className={
-                (s.tasks.some((t) => !t.done && t.due.startsWith(key(n))) ? 'marked ' : '') +
-                (new Date(y, m, n).toDateString() === now.toDateString() ? 'today' : '')
+                (s.tasks.some((t) => !t.done && t.due.startsWith(key(n))) ||
+                events.some((e) => onDate(e, key(n)))
+                  ? 'marked '
+                  : '') + (new Date(y, m, n).toDateString() === now.toDateString() ? 'today' : '')
               }
               onClick={() => {
                 setDay(key(n))
@@ -227,7 +337,22 @@ export function Workspace() {
             </button>
           ))}
         </div>
-        {day && <small>{day} selected for tasks</small>}
+        {day && (
+          <button
+            onClick={() => {
+              setDay('')
+              if (editing === null) date('')
+            }}
+          >
+            {day} · Show upcoming
+          </button>
+        )}
+        <Agenda day={day} />
+        {data?.links && data.links.agenda === undefined && (
+          <small>
+            To see upcoming events, choose an .ics file in Services → Calendar on Windows.
+          </small>
+        )}
       </Box>
       <Box title="Weather">
         <WeatherCard />

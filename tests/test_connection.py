@@ -105,7 +105,14 @@ def test_workspace_editor_add_remove_cancel_and_save(tmp_path, tk_app):
     editor.url.insert(0, "http://127.0.0.1:9000/health")
     assert editor.apply()
     editor.repo.insert(0, "team/dock")
+    path = tmp_path / "test.ics"
+    path.write_text("BEGIN:VCALENDAR\nEND:VCALENDAR\n")
+    editor.set_calendar(str(path))
+    assert not editor.titles.get()
+    editor.titles.set(True)
     editor.save()
+    assert panel.store.cfg["calendar_file"] == str(path)
+    assert panel.store.cfg["calendar_titles"]
     assert panel.store.cfg["services"] == {"Local": "http://127.0.0.1:9000/health"}
     assert panel.store.cfg["github"] == "team/dock"
     editor = desktop.ServiceEditor(panel)

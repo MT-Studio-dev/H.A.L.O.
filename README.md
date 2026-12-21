@@ -1,4 +1,4 @@
-# H.A.L.O. · MT Studio · 0.3.0-dev.1
+# H.A.L.O. · MT Studio · 0.3.0-dev.2
 
 An iPhone-first desk display for a Windows PC. Android Chrome uses the same interface. Orbit is the default theme. The Windows app includes the built web client and runs in the signed-in user's session.
 
@@ -104,6 +104,14 @@ Open **Services** in the Windows agent. Enter a service name and the URL of a tr
 Enter a GitHub repository as **owner/repository** to show stars, open items and recent activity. Leave the field blank to disable it. Repository checks run every five minutes. A previously configured token stays in the local configuration. To switch repositories with a token, update both together in the configuration file while the app is closed.
 
 The dock updates automatically. Devices with **Connected services** access can see names, response codes, latency and repository activity in **Tools → Developer**. Endpoint URLs and API tokens stay on the PC. Keep credentials out of names and URLs.
+
+### Calendar, tasks and playback
+
+Choose **Services → Calendar → Choose .ics file** on Windows, select a trusted local iCalendar export (up to 2 MiB) and press **Save services**. Choose **Remove calendar** and save to stop sharing. The file is read once a minute. Replace it with a fresh export to update the schedule. H.A.L.O. does not sign into a calendar provider or write events back.
+
+**Tools** shows up to 50 events over 14 days to displays with **Connected services** access. Select a marked day to view its events and tasks. The calendar initially shares times as **Busy**. Enable **Show public event titles** only for devices you trust. Private and confidential entries remain hidden behind **Busy**. Locations, descriptions, links and attendee lists stay on the PC. Floating times use the PC's time zone. Daily, weekly, monthly and yearly recurrences are supported. Export a smaller date range for calendars with over 2,000 entries or more frequent rules.
+
+Local reminders can be edited on the phone. They remain separate from calendar entries. **Tools → Now playing** uses the active Windows media session. Transport buttons also require **PC controls & apps**.
 
 ### Other integrations
 

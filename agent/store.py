@@ -11,6 +11,7 @@ from collections import defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 
+from .agenda import calendar_file
 from .workspace import workspace_settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,8 +64,14 @@ class Store:
                 raise ValueError("Choose an existing CSV or JSON file.")
         self.update_settings({"fps_file": file})
 
-    def set_workspace(self, services, repo):
-        self.update_settings(workspace_settings(services, repo))
+    def set_workspace(self, services, repo, calendar=None, titles=False):
+        values = workspace_settings(services, repo)
+        if calendar is not None:
+            values.update(
+                calendar_file=calendar_file(calendar),
+                calendar_titles=bool(calendar and titles),
+            )
+        self.update_settings(values)
 
     def update_settings(self, changes):
         """Update only the fields edited in Windows, preserving unrelated configuration."""
@@ -74,7 +81,7 @@ class Store:
             if not isinstance(settings, dict):
                 raise TypeError("Check the format of config.json.")
             if "github" in changes:
-                for key in ("services", "github"):
+                for key in ("services", "github", "calendar_file", "calendar_titles"):
                     if settings.get(key) != self.cfg.get(key):
                         raise ValueError(
                             "Service settings changed on disk. Reopen H.A.L.O. to load the latest settings."

@@ -83,7 +83,24 @@ def check():
                     services.withdraw()
                     services.name.insert(0, "Local test")
                     services.url.insert(0, "http://127.0.0.1:8765/")
+                    from datetime import date
+
+                    from agent.agenda import read_agenda
+
+                    calendar = Path(folder) / "demo.ics"
+                    calendar.write_text(
+                        "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:one\n"
+                        "DTSTART;TZID=Asia/Kolkata:20261111T170000\n"
+                        "RRULE:FREQ=DAILY;COUNT=2\nSUMMARY:Test\nEND:VEVENT\nEND:VCALENDAR\n"
+                    )
+                    services.set_calendar(str(calendar))
                     services.save()
+                    entries = read_agenda(
+                        panel.store.cfg["calendar_file"], today=date(2026, 11, 10)
+                    )["events"]
+                    results["agenda"] = len(entries) == 2 and all(
+                        row["title"] == "Busy" for row in entries
+                    )
                     results["services"] = panel.store.cfg["services"] == {
                         "Local test": "http://127.0.0.1:8765/"
                     }

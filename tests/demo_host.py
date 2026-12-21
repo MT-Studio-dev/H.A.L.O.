@@ -3,6 +3,7 @@
 import json
 import re
 import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 
 from agent import telemetry, weather, windows
@@ -11,7 +12,16 @@ from agent.host import Store, create_server
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         store = Store(Path(folder))
+        event = Path(folder) / "calendar.ics"
+        event.write_text(
+            "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:one\n"
+            f"DTSTART;VALUE=DATE:{date.today():%Y%m%d}\n"
+            f"DTEND;VALUE=DATE:{date.today() + timedelta(days=1):%Y%m%d}\n"
+            "SUMMARY:Desk review\nDESCRIPTION:private details\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
         store.cfg.update(
+            calendar_file=str(event),
+            calendar_titles=True,
             name="Studio PC",
             services={
                 "Dock health": "http://127.0.0.1:18765/",
@@ -53,10 +63,20 @@ if __name__ == "__main__":
         windows.command = lambda *args: None
         windows.audio = lambda: {"volume": 42, "muted": False, "mic": False}
 
-        async def quiet():
-            return None
+        async def sample_song():
+            return {
+                "title": "Test track",
+                "artist": "Demo artist",
+                "playing": True,
+                "position": 43,
+                "duration": 210,
+            }
 
-        windows.now_playing = quiet
+        async def media_control(action):
+            assert action in ("play", "next", "prev")
+
+        windows.media_control = media_control
+        windows.now_playing = sample_song
 
         def redeem(code, name):
             if code == "12345678":

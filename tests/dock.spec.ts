@@ -287,6 +287,52 @@ test('workspace shows healthy and unavailable services without endpoint details'
   await expect(page.locator('.host .off')).toHaveCount(0)
 })
 
+test('workspace agenda, media and task editing stay usable after rotation', async ({
+  page,
+}, testInfo) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await button('Pair display').click()
+  await button('Tools · Workspace').click()
+  const agenda = page.getByRole('region', { name: 'PC calendar' })
+  await expect(agenda).toContainText('Desk review', { timeout: 14000 })
+  await expect(agenda).toContainText('All day')
+  await expect(agenda).not.toContainText('private details')
+  await expect(page.locator('.media')).toContainText('Test track')
+  await expect(page.locator('.media progress')).toHaveAttribute('value', '43')
+  const change = page.waitForResponse((r) => r.url().endsWith('/actions/play'))
+  await button('Pause').click()
+  expect((await change).status()).toBe(200)
+  const today = page.locator('.calendar .today')
+  await expect(today).toHaveClass(/marked/)
+  await today.click()
+  await expect(agenda).toContainText('On this day')
+  await page.getByLabel('Task', { exact: true }).fill('First draft')
+  await button('Add task').click()
+  await button('Edit task First draft').click()
+  await page.getByLabel('Task', { exact: true }).fill('Final review')
+  await button('Save task').click()
+  await expect(button('Edit task Final review')).toBeVisible()
+  await expect(page.getByText('First draft')).toHaveCount(0)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await expect(agenda).toContainText('Desk review')
+  await agenda.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('agenda.png'), scale: 'css' })
+  await page.setViewportSize({ width: 320, height: 568 })
+  expect(
+    await page
+      .locator('.columns .box')
+      .evaluateAll((boxes) =>
+        boxes
+          .filter((b) => b.scrollWidth > b.clientWidth + 2)
+          .map((b) => b.querySelector('h3')?.textContent),
+      ),
+  ).toEqual([])
+  await button('Remove task').click()
+  await expect(page.getByText('Final review')).toHaveCount(0)
+})
+
 test('a live permission change refreshes the dock without another code', async ({ page }) => {
   const by = (name: string) => page.getByRole('button', { name, exact: true })
   const name = 'Access-' + randomBytes(6).toString('hex')

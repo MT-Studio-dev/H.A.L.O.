@@ -8,6 +8,7 @@ from urllib.parse import quote
 import httpx
 from wakeonlan import send_magic_packet
 
+from .agenda import watch_agenda
 from .sensors import fps_file_sample, hardware, local_hardware
 from .weather import Coordinates, Forecasts
 from .workspace import watch_workspace
@@ -170,7 +171,10 @@ class Integrations:
                     )
                     return r.raise_for_status().json()["state"]
 
-                jobs = [watch_workspace(cfg, self.data, http)]
+                jobs = [
+                    watch_workspace(cfg, self.data, http),
+                    watch_agenda(cfg, self.data),
+                ]
                 if cfg.get("obs"):
                     jobs.append(
                         poll(

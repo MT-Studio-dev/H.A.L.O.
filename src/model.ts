@@ -156,7 +156,14 @@ export type Info = {
 }
 export type Point = Partial<Record<Metric, number | null>> & { time: number }
 export type Sound = { volume?: number; muted?: boolean; mic?: boolean | null; output?: string }
+export type CalendarEvent = {
+  title: string
+  allDay: boolean
+  start: string
+  end: string
+}
 export type Links = {
+  agenda?: { events: CalendarEvent[]; more: boolean; until: string } | null
   services: Record<string, { ms: number; code: number } | null>
   home: Record<string, string | null>
   sensors: Record<string, { value: string; stamp: number }>

@@ -2,6 +2,8 @@
   "name": "",
   "apps": {},
   "services": {},
+  "calendar_file": "",
+  "calendar_titles": false,
   "github": "",
   "github_token": "",
   "weather": null,

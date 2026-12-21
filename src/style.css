@@ -821,6 +821,39 @@ nav button[aria-current] {
   font-size: clamp(42px, 9vmin, 72px);
   font-weight: 500;
 }
+.taskRow label {
+  flex: 1;
+  min-width: 0;
+}
+.taskRow label span {
+  min-width: 0;
+}
+.taskRow small {
+  display: block;
+}
+.workspace > * {
+  min-width: 0;
+}
+.agendaList,
+.agendaItem {
+  display: grid;
+  gap: 10px;
+}
+.agendaItem {
+  grid-template-columns: minmax(54px, 22%) minmax(0, 1fr);
+  align-items: center;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.agendaItem time {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.agendaItem small {
+  display: block;
+  margin-top: 2px;
+}
 .calendar {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

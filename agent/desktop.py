@@ -11,6 +11,7 @@ import time
 import tkinter as tk
 import webbrowser
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import pystray
@@ -58,9 +59,16 @@ class ServiceEditor(tk.Toplevel):
         self.grab_set()
         self.bind("<Escape>", lambda _event: self.destroy())
 
-        def caption(text, color=MUTED, size=10):
+        tabs = ttk.Notebook(self)
+        tabs.pack(fill="both", expand=True, pady=(0, 7))
+        page = tk.Frame(tabs, bg=BG, padx=10, pady=10)
+        agenda = tk.Frame(tabs, bg=BG, padx=10, pady=10)
+        tabs.add(page, text="  Services  ")
+        tabs.add(agenda, text="  Calendar  ")
+
+        def caption(text, color=MUTED, size=10, parent=page):
             widget = tk.Label(
-                self,
+                parent,
                 text=text,
                 fg=color,
                 bg=BG,
@@ -74,7 +82,7 @@ class ServiceEditor(tk.Toplevel):
 
         def entry():
             value = tk.Entry(
-                self,
+                page,
                 width=51,
                 bg=PANEL,
                 fg=FG,
@@ -103,7 +111,7 @@ class ServiceEditor(tk.Toplevel):
             "Use trusted, read-only health URLs. Phones with Connected services access see names, response codes and timing. Keep passwords out of URLs."
         )
         self.checks = ttk.Treeview(
-            self,
+            page,
             columns=("name", "result"),
             show="headings",
             height=4,
@@ -121,7 +129,7 @@ class ServiceEditor(tk.Toplevel):
         self.name = entry()
         caption("Health URL   ·   Example   http://127.0.0.1:8080/health")
         self.url = entry()
-        buttons = tk.Frame(self, bg=BG)
+        buttons = tk.Frame(page, bg=BG)
         buttons.pack(fill="x", pady=(0, 12))
         action(buttons, "Add or update", self.apply)
         action(buttons, "New", self.clear)
@@ -130,8 +138,41 @@ class ServiceEditor(tk.Toplevel):
         self.repo = entry()
         self.repo.insert(0, panel.store.cfg.get("github") or "")
         self.git = caption("")
+        caption("Calendar on this PC", MINT, 15, agenda)
+        caption(
+            "Show the next 14 days from a local iCalendar export. Devices with Connected services access will see busy times. Entries are read only.",
+            parent=agenda,
+        )
+        self.calendar = panel.store.cfg.get("calendar_file") or ""
+        self.calendar_name = caption("", FG, 11, agenda)
+        controls = tk.Frame(agenda, bg=BG)
+        controls.pack(fill="x", pady=(6, 12))
+        action(controls, "Choose .ics file…", self.choose_calendar, True)
+        action(controls, "Remove calendar", lambda: self.set_calendar(""))
+        self.titles = tk.BooleanVar(
+            self, value=panel.store.cfg.get("calendar_titles") is True
+        )
+        tk.Checkbutton(
+            agenda,
+            text="Show public event titles",
+            variable=self.titles,
+            fg=FG,
+            bg=BG,
+            selectcolor=PANEL,
+            activebackground=BG,
+            activeforeground=MINT,
+            font=("Segoe UI", 11),
+        ).pack(anchor="w", pady=(0, 10))
+        caption(
+            "Private and confidential events always appear as Busy. Locations, descriptions, links and attendees stay on this PC. Save to apply both tabs.",
+            parent=agenda,
+        )
+        self.agenda_status = caption("", MINT, 10, agenda)
+        self.set_calendar(self.calendar)
         self.message = caption(
-            "Save to start checking. Leave GitHub blank to disable it.", MINT
+            "Save to start checking. Leave GitHub blank to disable it.",
+            MINT,
+            parent=self,
         )
         footer = tk.Frame(self, bg=BG)
         footer.pack(fill="x")
@@ -139,6 +180,23 @@ class ServiceEditor(tk.Toplevel):
         action(footer, "Cancel", self.destroy)
         self.populate()
         self.refresh()
+
+    def set_calendar(self, filename):
+        if filename != self.calendar or not filename:
+            self.titles.set(False)
+        self.calendar = filename
+        self.calendar_name.configure(
+            text=Path(filename).name if filename else "No calendar selected"
+        )
+
+    def choose_calendar(self):
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Choose a local calendar",
+            filetypes=[("iCalendar", "*.ics")],
+        )
+        if path:
+            self.set_calendar(path)
 
     def populate(self):
         self.checks.delete(*self.checks.get_children())
@@ -197,7 +255,9 @@ class ServiceEditor(tk.Toplevel):
         if (self.name.get() or self.url.get()) and not self.apply():
             return
         try:
-            self.panel.store.set_workspace(self.services, self.repo.get())
+            self.panel.store.set_workspace(
+                self.services, self.repo.get(), self.calendar, self.titles.get()
+            )
         except (OSError, TypeError, ValueError) as exc:
             self.message.configure(text=str(exc))
             return
@@ -217,6 +277,19 @@ class ServiceEditor(tk.Toplevel):
                 value = results[name]
                 status = f"{value['code']}  ·  {value['ms']} ms" if value else "Offline"
             self.checks.set(str(i), "result", status)
+        self.agenda_status.configure(
+            text=(
+                "Save to apply calendar changes"
+                if self.calendar != (cfg.get("calendar_file") or "")
+                else "Calendar is off"
+                if not self.calendar
+                else "Waiting for the agent"
+                if "agenda" not in data
+                else "Calendar unavailable. Check the file and recurrence rules."
+                if data["agenda"] is None
+                else f"{len(data['agenda']['events'])} entries in the next 14 days"
+            )
+        )
         repo = data.get("github")
         self.git.configure(
             text=(
