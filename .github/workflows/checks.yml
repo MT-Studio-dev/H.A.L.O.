@@ -11,21 +11,35 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 
+# Windows cannot open a folder whose name ends in a dot, and the runner names its default
+# folder after this repository. Use a separate folder, and fetch the code without
+# actions/checkout, which only works inside the default one.
+defaults:
+  run:
+    working-directory: 'C:\halo'
+
 jobs:
   test:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - name: Fetch the code
+        working-directory: 'C:\'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $login = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:TOKEN"))
+          git init --quiet halo
+          git -C halo -c "http.extraheader=AUTHORIZATION: basic $login" fetch --quiet --depth 1 "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" $env:GITHUB_SHA
+          git -C halo -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+          git -C halo log -1 --oneline
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements*.txt
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - run: npm ci
       - run: ruff check agent tests tools run_agent.py
@@ -41,16 +55,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - name: Fetch the code
+        working-directory: 'C:\'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $login = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:TOKEN"))
+          git init --quiet halo
+          git -C halo -c "http.extraheader=AUTHORIZATION: basic $login" fetch --quiet --depth 1 "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" $env:GITHUB_SHA
+          git -C halo -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+          git -C halo log -1 --oneline
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements*.txt
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - run: npm ci
       - run: npm run build
