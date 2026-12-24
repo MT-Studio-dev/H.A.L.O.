@@ -74,26 +74,36 @@ def counters():
     net = psutil.net_io_counters(pernic=True)
     # Exclude loopback, VM bridges and disconnected adapters.
     stats = psutil.net_if_stats()
-    adapters = [
-        s
+    adapters = {
+        n: (s.bytes_recv, s.bytes_sent)
         for n, s in net.items()
         if n in stats
         and stats[n].isup
         and not n.lower().startswith(("loopback", "vethernet", "vmware", "virtualbox"))
-    ]
+    }
     disk = psutil.disk_io_counters()
     return (
         time.monotonic(),
-        sum(s.bytes_recv for s in adapters),
-        sum(s.bytes_sent for s in adapters),
-        disk.read_bytes if disk else 0,
-        disk.write_bytes if disk else 0,
+        adapters,
+        (disk.read_bytes, disk.write_bytes) if disk else (0, 0),
     )
+
+
+def traffic(current, previous):
+    """Only compare adapters seen in both samples. Totals include all past traffic."""
+    return [
+        sum(
+            max(0, now[i] - previous[name][i])
+            for name, now in current.items()
+            if name in previous
+        )
+        for i in (0, 1)
+    ]
 
 
 class Monitor:
     def __init__(self, cfg):
-        self.host = cfg["name"] or socket.gethostname()
+        self.host = cfg.get("name") or socket.gethostname()
         self.last = counters()
         self.cfg = cfg
         self.slow = {"drives": [], "processes": []}
@@ -144,10 +154,12 @@ class Monitor:
     def sample(self, include_scan=True):
         cur = counters()
         delta = max(cur[0] - self.last[0], 0.01)
-        rates = [
-            round(max(0, a - b) * mult / 1e6 / delta, 2)
-            for a, b, mult in zip(cur[1:], self.last[1:], [8, 8, 1, 1])
-        ]
+        down, up = (
+            round(count * 8 / 1e6 / delta, 2) for count in traffic(cur[1], self.last[1])
+        )
+        read, write = (
+            round(max(0, a - b) / 1e6 / delta, 2) for a, b in zip(cur[2], self.last[2])
+        )
         self.last = cur
         if include_scan:
             self.scan(delta)
@@ -164,10 +176,10 @@ class Monitor:
             ramTotal=round(mem.total / 2**30, 1),
             ramFree=round(mem.available / 2**30, 1),
             disk=next((d["load"] for d in slow["drives"]), None),
-            down=rates[0],
-            up=rates[1],
-            read=rates[2],
-            write=rates[3],
+            down=down,
+            up=up,
+            read=read,
+            write=write,
             **slow,
         )
         result.update(safe(read_gpu, {}))

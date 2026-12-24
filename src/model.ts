@@ -163,7 +163,7 @@ export type CalendarEvent = {
   end: string
 }
 export type Links = {
-  agenda?: { events: CalendarEvent[]; more: boolean; until: string } | null
+  agenda?: { events: CalendarEvent[]; more: boolean; until: string; skipped?: number } | null
   services: Record<string, { ms: number; code: number; status?: string } | null>
   serviceHistory?: Record<string, ('up' | 'warn' | 'down')[]>
   home: Record<string, string | null>

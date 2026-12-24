@@ -85,13 +85,40 @@ def test_calendar_setting_and_bounds(tmp_path):
         with pytest.raises(ValueError):
             store.set_workspace({}, "", bad)
     path.write_text(path.read_text().replace("DAILY", "SECONDLY"))
-    with pytest.raises(ValueError):
-        read_agenda(path)
+    dense = read_agenda(path, True, date(2026, 11, 2))
+    assert [r["title"] for r in dense["events"]] == ["Busy", "Call"]
+    assert dense["skipped"] == 1
     path.write_bytes(b"x" * (LIMIT + 1))
     with pytest.raises(ValueError):
         store.set_workspace({}, "", str(path))
     store.set_workspace({}, "", "", True)
     assert not store.cfg["calendar_file"] and not store.cfg["calendar_titles"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "SUMMARY:No start",
+        "DTSTART:garbage",
+        "DTSTART:20261102T080000\nRRULE:FREQ=HOURLY;COUNT=3",
+        "DTSTART:20261102T080000\nRRULE:COUNT=3",
+        "DTSTART:20261102T080000\nRRULE:FREQ=DAILY;COUNT=2\nRRULE:FREQ=WEEKLY;COUNT=2",
+        "DTSTART;VALUE=DATE:20261102\nDTEND:20261102T090000",
+        "DTSTART:20261102T080000\nRRULE:FREQ=DAILY;INTERVAL=0",
+        "DTSTART:20261102T080000\nRDATE:garbage",
+        "DTSTART:20261102T080000\nRRULE:FREQ=DAILY;COUNT=2\nEXDATE:garbage",
+        "DTSTART:20261102T080000\nRECURRENCE-ID:garbage",
+        "DTSTART:20261102T080000\nSEQUENCE:garbage",
+    ],
+)
+def test_one_bad_entry_does_not_hide_the_calendar(tmp_path, bad):
+    path = calendar(tmp_path)
+    now = date(2026, 11, 2)
+    expected = read_agenda(path, True, now)
+    assert expected["skipped"] == 0
+    entry = f"BEGIN:VEVENT\nUID:bad\n{bad}\nEND:VEVENT\n"
+    path.write_text(path.read_text().replace("END:VCALENDAR", entry + "END:VCALENDAR"))
+    assert read_agenda(path, True, now) == {**expected, "skipped": 1}
 
 
 def test_live_agenda_failure_change_and_removal(tmp_path):

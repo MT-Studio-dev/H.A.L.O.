@@ -40,7 +40,7 @@ def applications(config):
     )
     if discord:
         options["Discord"] = discord[-1]
-    for name, path in config.get("apps", {}).items():
+    for name, path in (config.get("apps") or {}).items():
         if path:
             options[name] = Path(os.path.expandvars(path))
         else:

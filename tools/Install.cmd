@@ -1,4 +1,4 @@
 @echo off
 setlocal
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Shortcuts.ps1" -Install
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Shortcuts.ps1" -Install
 if errorlevel 1 pause

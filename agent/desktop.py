@@ -368,6 +368,11 @@ class ServiceEditor(tk.Toplevel):
                 else "Calendar unavailable. Check the file and recurrence rules."
                 if data["agenda"] is None
                 else f"{len(data['agenda']['events'])} entries in the next 14 days"
+                + (
+                    f"   ·   {data['agenda']['skipped']} unsupported entries left out"
+                    if data["agenda"]["skipped"]
+                    else ""
+                )
             )
         )
         repo = data.get("github")
@@ -660,6 +665,7 @@ class Panel:
             resume_ip is not None or bool(saved_key)
         )
         self.network_key = None
+        self.unidentified = 0
         if self.stable:
             self.network_key = network_keys().get(self.ip) if resume_ip else saved_key
         self.serve = None if resume_ip else saved_serve(self.store.folder)
@@ -820,6 +826,7 @@ class Panel:
         self.find_address()
         self.start()
         self.tick_timer = None
+        self.tick_error = ""
         root.bind("<Destroy>", self.release_window, add="+")
         self.tick()
 
@@ -1104,6 +1111,19 @@ class Panel:
             )
 
     def tick(self):
+        # One failed update must not stop the codes, network checks or ASUS heartbeat.
+        try:
+            self.update_view()
+            self.tick_error = ""
+        except Exception as exc:
+            if self.tick_error != repr(exc):
+                self.tick_error = repr(exc)
+                log.exception("Panel update failed")
+        if self.tick_timer is not None:
+            self.root.after_cancel(self.tick_timer)
+        self.tick_timer = self.root.after(600, self.tick)
+
+    def update_view(self):
         if time.monotonic() >= self.next_scan:
             self.next_scan = time.monotonic() + 5
             try:
@@ -1165,9 +1185,6 @@ class Panel:
                     if screen.weather:
                         heading += "  ·  Weather"
             self.root.title(heading)
-        if self.tick_timer is not None:
-            self.root.after_cancel(self.tick_timer)
-        self.tick_timer = self.root.after(600, self.tick)
 
     def stopped(self):
         if self.setup_window and self.setup_window.winfo_exists():
@@ -1219,9 +1236,21 @@ class Panel:
             self.target, self.ip, self.network_key, self.networks, keys
         )
         if not match:
+            # Windows can briefly fail to name a network that is still connected. Allow
+            # two missed checks. A different network or a lost address stops at once.
+            if (
+                self.server
+                and self.network_key
+                and self.networks.get(self.target) == self.ip
+                and self.ip not in keys
+                and self.unidentified < 2
+            ):
+                self.unidentified += 1
+                return
             self.online = False
             return
         self.online = True
+        self.unidentified = 0
         if match != (self.target, self.ip):
             if self.network.get() == self.target:
                 self.network.set(match[0])

@@ -456,3 +456,35 @@ test('location denial keeps the configured city', async ({ page }) => {
   await expect(by('Change weather location')).toContainText('Bengaluru')
   await expect(page.locator('.wxDays>div')).toHaveCount(5)
 })
+
+test('calendar days never prefill a reminder that is already due', async ({ page }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.clock.setFixedTime(new Date(2026, 11, 15, 15, 30))
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await button('Pair display').click()
+  await button('Tools · Workspace').click()
+  const reminder = page.locator('input[type=datetime-local]')
+  const pick = (day: string) => page.locator('.calendar').getByText(day, { exact: true }).click()
+
+  await pick('15')
+  await expect(reminder).toHaveValue('2026-12-15T16:00')
+  await page.getByLabel('Task', { exact: true }).fill('Call the bank')
+  await button('Add task').click()
+  await expect(button('Edit task Call the bank')).toBeVisible()
+  await page.waitForTimeout(1500)
+  await expect(page.getByText(/^Reminder ·/)).toHaveCount(0)
+
+  await pick('20')
+  await expect(reminder).toHaveValue('2026-12-20T09:00')
+  await button('2026-12-20 · Show all').click()
+  await expect(reminder).toHaveValue('')
+  await pick('10')
+  await expect(reminder).toHaveValue('')
+
+  // Browsing past days while editing keeps the reminder that is already set.
+  await button('2026-12-10 · Show all').click()
+  await button('Edit task Call the bank').click()
+  await pick('10')
+  await expect(reminder).toHaveValue('2026-12-15T16:00')
+})

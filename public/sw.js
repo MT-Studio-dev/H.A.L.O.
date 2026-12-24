@@ -26,13 +26,17 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     (async () => {
       const cache = await caches.open(cacheId)
-      try {
-        const r = await fetch(e.request)
+      const saved = await cache.match(e.request)
+      // Asset names change with their content, so a saved copy is always current.
+      if (saved && u.pathname.startsWith('/assets/')) return saved
+      const network = fetch(e.request).then(async (r) => {
         if (r.ok) await cache.put(e.request, r.clone())
         return r
-      } catch {
-        return (await cache.match(e.request)) || Response.error()
-      }
+      })
+      if (!saved) return network.catch(() => Response.error())
+      // A sleeping PC never answers. Open the saved shell instead of waiting on it.
+      const patience = new Promise((resolve) => setTimeout(resolve, 3000))
+      return (await Promise.race([network.catch(() => null), patience])) || saved
     })(),
   )
 })

@@ -95,6 +95,9 @@ def collect_sensor(out, category, label, raw):
         return
     unit = match[2].strip().lower()
     if "temperature" in category:
+        if "tjmax" in name:
+            # Degrees left before throttling. This rises as the CPU cools.
+            return
         if unit in ("°f", "f"):
             number = round((number - 32) * 5 / 9, 1)
         elif unit not in ("", "c", "°c"):

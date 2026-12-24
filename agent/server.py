@@ -112,6 +112,22 @@ HISTORY_KEYS = (
 )
 
 
+def add_fans(values, fans, source):
+    """Add fans that earlier sources did not report. Several sources can list one fan."""
+    known = values.get("fans") or []
+    names = {f["name"].casefold() for f in known}
+    has_gpu = any(name.startswith("gpu") for name in names)
+    new = [
+        f
+        for f in fans
+        if f["name"].casefold() not in names
+        and not (has_gpu and f["name"].casefold().startswith("gpu"))
+    ]
+    if new:
+        values["fanSource"] = f"{values['fanSource']} + {source}" if known else source
+        values["fans"] = known + new
+
+
 def merge_hardware(values, hw):
     # RPM and fan duty percentage are different measurements. Keep them distinct.
     if values.get("fans"):
@@ -125,6 +141,9 @@ def merge_hardware(values, hw):
         for name, value in (hw.get(key) or {}).items():
             if name == "fpsApp":
                 continue
+            if name == "fans":
+                add_fans(values, value or [], label)
+                continue
             if values.get(name) is None or name == "cpuClock":
                 values[name] = value
                 if name == "cpuTemp":
@@ -133,8 +152,6 @@ def merge_hardware(values, hw):
                     values["fpsSource"] = label
                     if hw[key].get("fpsApp"):
                         values["fpsApp"] = hw[key]["fpsApp"]
-                if name == "fans" and value:
-                    values["fanSource"] = label
     asus = hw.get("asus") or {}
     if asus.get("fans"):
         fans = {f["name"]: f for f in values.get("fans", [])}
@@ -339,7 +356,7 @@ def make_app(store, origin, live=None):
             result.update(
                 weatherPlace=live.links.place,
                 obs=bool(cfg.get("obs")),
-                wake=list(cfg.get("wake", {})),
+                wake=list(cfg.get("wake") or {}),
                 mqtt=list(live.links.mqtt.actions) if live.links.mqtt else [],
                 home=live.links.home.controls() if live.links.home else [],
             )
@@ -518,7 +535,14 @@ def make_app(store, origin, live=None):
 
     @app.post(API + "/capture")
     def capture(device=shared):
-        data = windows.capture()
+        try:
+            data = windows.capture()
+        except (OSError, ValueError) as exc:
+            log.debug("Screenshot unavailable (%s)", type(exc).__name__)
+            store.audit(device, "screenshot", "unavailable")
+            raise HTTPException(
+                409, "Screenshot unavailable. Unlock the PC and try again."
+            )
         store.audit(device, "screenshot", "ok")
         return Response(data, media_type="image/jpeg")
 

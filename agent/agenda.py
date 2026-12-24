@@ -23,6 +23,38 @@ def calendar_file(value):
     return str(path)
 
 
+# Expansion needs these. A mistake anywhere else, such as in a map position, is harmless.
+SCHEDULE = {
+    "DTSTART",
+    "DTEND",
+    "DURATION",
+    "EXDATE",
+    "RDATE",
+    "RECURRENCE-ID",
+    "RRULE",
+    "SEQUENCE",
+}
+
+
+def supported(event):
+    """This is a desk agenda. Reject dense or broken entries before expansion."""
+    try:
+        if any(str(name).upper() in SCHEDULE for name, _ in event.errors):
+            return False
+        _ = event.start, event.end
+        rule = event.get("RRULE")
+        return not rule or (
+            str(rule["FREQ"][0]).upper() in {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}
+            # An interval of zero never moves forward, so expanding it never ends.
+            and all(step > 0 for step in rule.get("INTERVAL", []))
+            and all(
+                len(rule.get(k, [])) < 2 for k in ("BYHOUR", "BYMINUTE", "BYSECOND")
+            )
+        )
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return False
+
+
 def read_agenda(filename, titles=False, today=None):
     import recurring_ical_events
     from icalendar import Calendar
@@ -39,14 +71,11 @@ def read_agenda(filename, titles=False, today=None):
     events = calendar.walk("VEVENT")
     if len(events) > 2000:
         raise ValueError("Too many calendar entries")
-    # This is a desk agenda. Reject dense scheduling rules before expansion.
-    for item in events:
-        rule = item.get("RRULE")
-        if rule and (
-            str(rule["FREQ"][0]).upper() not in {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}
-            or any(len(rule.get(k, [])) > 1 for k in ("BYHOUR", "BYMINUTE", "BYSECOND"))
-        ):
-            raise ValueError("Unsupported recurrence")
+    # Leave out an entry we cannot read, and count it, instead of hiding every other one.
+    skipped = {id(item) for item in events if not supported(item)}
+    calendar.subcomponents = [
+        item for item in calendar.subcomponents if id(item) not in skipped
+    ]
     rows = []
     # Include the adjacent UTC dates for events crossing local midnight.
     for event in recurring_ical_events.of(calendar).between(
@@ -80,6 +109,7 @@ def read_agenda(filename, titles=False, today=None):
     return {
         "events": rows[:50],
         "more": len(rows) > 50,
+        "skipped": len(skipped),
         "until": (end - timedelta(days=1)).isoformat(),
     }
 

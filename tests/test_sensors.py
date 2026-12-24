@@ -136,3 +136,58 @@ def test_missing_gpu_and_laptop_sensor_fallback(monkeypatch):
     monkeypatch.setattr(telemetry.psutil, "sensors_battery", missing)
     d = monitor.sample()
     assert "battery" not in d and "vramLoad" not in d and "cpu" in d
+
+
+def test_distance_to_tjmax_is_not_a_temperature():
+    # LibreHardwareMonitor lists this headroom beside the real Intel core readings.
+    node = {
+        "Text": "Temperatures",
+        "Children": [
+            {"Text": "CPU Core #1", "Value": "35.0 °C"},
+            {"Text": "CPU Core #1 Distance to TjMax", "Value": "65.0 °C"},
+            {"Text": "CPU Package", "Value": "36.0 °C"},
+        ],
+    }
+    assert hardware(node)["cpuTemp"] == 36
+
+
+def test_case_fans_stay_visible_beside_the_nvidia_fan():
+    sources = {
+        "local": {
+            "fans": [{"name": "CPU Fan", "rpm": 2100}, {"name": "GPU Fan", "rpm": 910}]
+        },
+        "values": {"fans": [{"name": "CPU fan", "rpm": 2090}]},
+    }
+    # The sources are reused for every sample, so merging must not change them.
+    for _ in range(2):
+        merged = merge_hardware({"fans": [{"name": "GPU fan 1", "rpm": 900}]}, sources)
+        assert [f["name"] for f in merged["fans"]] == ["GPU fan 1", "CPU Fan"]
+        assert merged["fanRpm"] == 2100
+        assert merged["fanSource"] == "NVIDIA driver + Hardware Monitor"
+    assert len(sources["local"]["fans"]) == 2
+
+
+def test_reconnected_adapter_is_not_counted_as_new_traffic(monkeypatch):
+    received = {"Wi-Fi": 20 * 10**9, "Ethernet": 5 * 10**9}
+    up = {"Wi-Fi": True, "Ethernet": True}
+    monkeypatch.setattr(telemetry, "read_gpu", dict)
+    monkeypatch.setattr(
+        telemetry.psutil,
+        "net_io_counters",
+        lambda pernic: {
+            name: SimpleNamespace(bytes_recv=count, bytes_sent=count)
+            for name, count in received.items()
+        },
+    )
+    monkeypatch.setattr(
+        telemetry.psutil,
+        "net_if_stats",
+        lambda: {name: SimpleNamespace(isup=state) for name, state in up.items()},
+    )
+    monitor = telemetry.Monitor({"name": "Test"})
+    for state in (False, True, True):
+        up["Wi-Fi"] = state
+        sample = monitor.sample(False)
+        assert sample["down"] == sample["up"] == 0
+    received["Wi-Fi"] += 10**6
+    assert monitor.sample(False)["down"] > 0

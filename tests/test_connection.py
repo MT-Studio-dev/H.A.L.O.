@@ -3,6 +3,7 @@
 import gc
 import json
 import socket
+import sqlite3
 import threading
 import weakref
 from pathlib import Path
@@ -426,4 +427,89 @@ def test_device_forms_save_cancel_and_preserve_secrets(tmp_path, tk_app):
     assert Store(tmp_path).cfg["mqtt"] is None
     assert Store(tmp_path).cfg["home_assistant"] is None
     del first, second, third, broker, home
+    gc.collect()
+
+
+def test_panel_tolerates_a_brief_network_lookup_failure(tmp_path, monkeypatch, tk_app):
+    store = Store(tmp_path)
+    certificates(tmp_path, phone_name(tmp_path))
+    remember_connection(tmp_path, *ETH, KEY)
+    online = dict([LOCAL_ONLY, ETH])
+    keys = {IP: KEY}
+    monkeypatch.setattr(desktop, "addresses", lambda: online)
+    monkeypatch.setattr(desktop, "network_keys", lambda: keys)
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    starts = []
+
+    def start(_store, ip, stable=False):
+        starts.append(ip)
+        return Mock(started=True, discovery_error=False), "https://test:8765", None
+
+    monkeypatch.setattr(desktop, "create_server", start)
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    try:
+        panel = desktop.Panel(root)
+        server = panel.server
+        # Windows sometimes cannot identify the network while the adapter is still up.
+        for _ in range(2):
+            for _ in range(2):
+                keys.clear()
+                panel.refresh_networks(online)
+                assert panel.server is server and server.should_exit is not True
+            keys[IP] = KEY
+            panel.refresh_networks(online)
+        assert starts == [IP]
+        # It must not keep serving on a network that stays unidentified.
+        keys.clear()
+        for _ in range(3):
+            panel.refresh_networks(online)
+        assert server.should_exit is True and panel.server is None
+        keys[IP] = KEY
+        panel.refresh_networks(online)
+        assert starts == [IP, IP]
+        # A different network, or a lost adapter, still stops at once.
+        keys[IP] = "other network"
+        panel.refresh_networks(online)
+        assert panel.server is None
+        keys[IP] = KEY
+        panel.refresh_networks(online)
+        keys.clear()
+        panel.refresh_networks(dict([LOCAL_ONLY]))
+        assert panel.server is None
+    finally:
+        root.destroy()
+    del panel, root
+    gc.collect()
+
+
+def test_panel_keeps_refreshing_after_an_error(tmp_path, monkeypatch, tk_app):
+    store = Store(tmp_path)
+    certificates(tmp_path, IP)
+    monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY]))
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    log = Mock()
+    monkeypatch.setattr(desktop, "log", log)
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    try:
+        panel = desktop.Panel(root, IP, "Ethernet")
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                store, "devices", Mock(side_effect=sqlite3.OperationalError("locked"))
+            )
+            for _ in range(3):
+                panel.tick()
+                assert panel.tick_timer in root.tk.splitlist(
+                    root.tk.call("after", "info")
+                )
+        log.exception.assert_called_once()
+        store.add("iPhone", [])
+        panel.tick()
+        assert "iPhone" in panel.devices.get(0)
+    finally:
+        root.destroy()
+    del panel, root
     gc.collect()

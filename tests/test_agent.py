@@ -1,3 +1,4 @@
+import json
 import ssl
 import threading
 import time
@@ -348,3 +349,33 @@ def test_connected_devices_never_expose_config_and_stop_on_revocation(dock):
     assert "links" not in client.get(API + "/metrics").json()
     assert client.post(API + "/actions/mqtt", json={"value": "Lamp"}).status_code == 403
     assert not fake.called
+
+
+@pytest.mark.parametrize("config", [{}, {"name": None, "apps": None, "wake": None}])
+def test_optional_config_keys_can_be_missing_or_null(tmp_path, monkeypatch, config):
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    monkeypatch.setattr(windows, "audio", dict)
+    monkeypatch.setattr(windows, "outputs", dict)
+    monkeypatch.setattr(windows, "now_playing", async_empty)
+    store = Store(tmp_path)
+    app = make_app(store, URL)
+    assert app.state.live.monitor.host
+    with TestClient(app, base_url=URL, headers=HEADERS) as client:
+        pair(store, client)
+        assert client.get(API + "/status").json()["wake"] == []
+
+
+def test_failed_screenshot_is_explained_and_logged(dock, monkeypatch):
+    store, client, _ = dock
+
+    def locked():
+        raise OSError("screen grab failed")
+
+    monkeypatch.setattr(windows, "capture", locked)
+    pair(store, client)
+    r = client.post(API + "/capture", json={})
+    assert r.status_code == 409
+    assert "Unlock the PC" in r.json()["detail"] and "grab" not in r.text
+    assert store.sql("SELECT action, result FROM audit") == [
+        {"action": "screenshot", "result": "unavailable"}
+    ]

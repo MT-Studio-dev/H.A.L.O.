@@ -23,6 +23,7 @@ import {
   units,
   request,
   themes,
+  timeOf,
   type Theme,
   type Metric,
   type Task,
@@ -103,6 +104,13 @@ function onDate(event: CalendarEvent, day: string) {
   return localDate(start) <= day && day <= localDate(finish)
 }
 
+// Suggest 9:00, or the next full hour today. Never suggest a time that already passed.
+function suggestedReminder(day: string, now: Date) {
+  const time = new Date(day + 'T09:00')
+  if (day === localDate(now) && time <= now) time.setHours(now.getHours() + 1)
+  return time > now && localDate(time) === day ? day + 'T' + timeOf(time) : ''
+}
+
 function Agenda({ day }: { day: string }) {
   const { data, now, live, s } = useDock()
   const agenda = data?.links?.agenda
@@ -150,6 +158,9 @@ function Agenda({ day }: { day: string }) {
             : 'No events to show.'}
         </small>
       )}
+      {!!agenda.skipped && (
+        <small>Some calendar entries could not be read. Check Services on Windows.</small>
+      )}
       {agenda.more && <small>Showing the first 50 events in the next 14 days.</small>}
     </section>
   )
@@ -162,6 +173,10 @@ export function Workspace() {
   const [month, setMonth] = useState(new Date(now.getFullYear(), now.getMonth(), 1))
   const [day, setDay] = useState('')
   const [editing, editTask] = useState<number | null>(null)
+  const showAll = () => {
+    setDay('')
+    if (editing === null) date('')
+  }
   const resetTask = () => {
     editTask(null)
     text('')
@@ -251,7 +266,7 @@ export function Workspace() {
             </button>
           )}
         </form>
-        {day && <button onClick={() => setDay('')}>{day} · Show all</button>}
+        {day && <button onClick={showAll}>{day} · Show all</button>}
         {s.tasks
           .filter((t) => !day || t.due.startsWith(day))
           .map((t) => (
@@ -330,23 +345,15 @@ export function Workspace() {
               }
               onClick={() => {
                 setDay(key(n))
-                date(key(n) + 'T09:00')
+                const suggested = suggestedReminder(key(n), now)
+                if (suggested || editing === null) date(suggested)
               }}
             >
               {n}
             </button>
           ))}
         </div>
-        {day && (
-          <button
-            onClick={() => {
-              setDay('')
-              if (editing === null) date('')
-            }}
-          >
-            {day} · Show upcoming
-          </button>
-        )}
+        {day && <button onClick={showAll}>{day} · Show upcoming</button>}
         <Agenda day={day} />
         {data?.links && data.links.agenda === undefined && (
           <small>
