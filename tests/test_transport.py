@@ -8,11 +8,12 @@ import time
 from contextlib import contextmanager
 
 import httpx
+import pytest
 import uvicorn
 from websockets.sync.client import connect
 
 from agent import host
-from agent.discovery import PhoneServer, phone_name
+from agent.discovery import PhoneServer, SecureServer, phone_name
 from agent.host import certificates
 from agent.server import API, make_app
 from agent.store import Store
@@ -148,3 +149,70 @@ def test_phone_cookie_follows_https_and_websocket_to_another_ip(tmp_path, monkey
                 assert json.loads(ws.recv(timeout=12))["time"] > 0
             store.revoke(device["id"])
             assert http.get(API + "/status").status_code == 401
+
+
+def test_server_tells_refused_certificates_from_phones_that_never_arrive(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(SecureServer, "SETTLE", 0.3)
+    ip = "127.0.0.1"
+    monkeypatch.setattr(host, "addresses", lambda: {"Test    " + ip: ip})
+    ca, leaf, key = certificates(tmp_path, ip)
+    with socket.socket() as sock:
+        sock.bind((ip, 0))
+        port = sock.getsockname()[1]
+        server = SecureServer(
+            uvicorn.Config(
+                make_app(Store(tmp_path), f"https://{ip}:{port}"),
+                access_log=False,
+                log_config=None,
+                ssl_keyfile=str(key),
+                ssl_certfile=str(leaf),
+            )
+        )
+        worker = threading.Thread(
+            target=server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
+        worker.start()
+
+        def until(check):
+            for _ in range(200):
+                if check():
+                    return
+                time.sleep(0.05)
+            raise AssertionError("No change")
+
+        def visit(context):
+            with (
+                socket.create_connection((ip, port), 5) as raw,
+                context.wrap_socket(raw, server_hostname=ip),
+            ):
+                pass
+
+        try:
+            until(lambda: server.started)
+            # Something that connects without starting HTTPS is not a phone.
+            socket.create_connection((ip, port), 5).close()
+            time.sleep(0.5)
+            assert server.arrived == server.refused == server.trusted == 0
+            for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                before = server.refused
+                stranger = ssl.create_default_context()
+                stranger.maximum_version = version
+                with pytest.raises(ssl.SSLCertVerificationError):
+                    visit(stranger)
+                until(lambda before=before: server.refused > before)
+                assert server.arrived and not server.trusted
+            visit(ssl.create_default_context(cadata=ca.read_bytes()))
+            until(lambda: server.trusted > server.refused)
+        finally:
+            server.should_exit = True
+            worker.join(timeout=7)
+
+
+def test_phone_links_always_record_contact(tmp_path, monkeypatch):
+    ip = "192.168.20.5"
+    monkeypatch.setattr(host, "addresses", lambda: {"Ethernet    " + ip: ip})
+    for stable in (True, False):
+        server, _, _ = host.create_server(Store(tmp_path), ip, stable=stable)
+        assert isinstance(server, SecureServer)

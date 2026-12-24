@@ -21,6 +21,7 @@ from PIL import Image, ImageTk
 from .asus_fans import AsusFans
 from .device_editor import DeviceForm
 from .discovery import current_address, network_keys
+from .firewall import MDNS, TCP, UDP, FirewallCheck, fix_command
 from .host import (
     LOCAL,
     PORT,
@@ -28,14 +29,23 @@ from .host import (
     choose_connection,
     create_server,
     port_in_use,
+    port_owner,
     preference,
     remember_connection,
 )
-from .phone_setup import TAILSCALE, CertificateDownload, saved_serve, serve_origin
+from .instance import Instance
+from .phone_setup import (
+    SETUP_PORT,
+    TAILSCALE,
+    CertificateDownload,
+    saved_serve,
+    serve_origin,
+)
 from .store import DATA, ROOT, SESSION_SECONDS, Store
 from .workspace import workspace_settings
 
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
+WARN = "#ffce73"
 log = logging.getLogger(__name__)
 ACCESS = {
     "control": "PC controls & apps",
@@ -507,6 +517,95 @@ class PermissionEditor(tk.Toplevel):
         self.grants.clear()
 
 
+FIREWALL = {
+    "missing": "Windows Firewall has no rule for this copy of HALO.exe, so phones may not reach it.",
+    "blocked": "Windows Firewall is blocking this copy of HALO.exe, so phones cannot reach it.",
+    "shields": "Windows is set to block all incoming connections, so phones cannot reach this PC.",
+}
+
+
+class FirewallHelp(tk.Toplevel):
+    """Explain the exact access needed. Every change stays with the user."""
+
+    def __init__(self, parent, state, public):
+        super().__init__(parent)
+        self.title("H.A.L.O.  ·  Windows Firewall")
+        self.transient(parent)
+        self.configure(bg=BG, padx=22, pady=16)
+        self.resizable(False, False)
+        self.bind("<Escape>", lambda _event: self.destroy())
+
+        def label(text, size=10, color=FG):
+            item = tk.Label(
+                self,
+                text=text,
+                bg=BG,
+                fg=color,
+                font=("Segoe UI", size),
+                wraplength=430,
+                justify="left",
+                anchor="w",
+            )
+            item.pack(fill="x", pady=4)
+            return item
+
+        def button(text, fn):
+            item = tk.Button(
+                self,
+                text=text,
+                command=fn,
+                bg=PANEL,
+                fg=FG,
+                relief="flat",
+                padx=12,
+                pady=7,
+            )
+            item.pack(anchor="w", pady=(2, 8))
+            return item
+
+        label("Let your phone reach this PC", 14, MINT)
+        label(FIREWALL[state], color=WARN)
+        steps = []
+        if public:
+            steps.append(
+                (
+                    "Windows treats this network as Public. If it is your own home network, open its properties and choose Private. Stop here on any other network.",
+                    "Open network settings",
+                    lambda: os.startfile("ms-settings:network-status"),
+                )
+            )
+        if state == "shields":
+            steps.append(
+                (
+                    "Open this network under Firewall & network protection and clear Blocks all incoming connections.",
+                    "Open Windows Security",
+                    lambda: os.startfile("windowsdefender://network"),
+                )
+            )
+        else:
+            steps.append(
+                (
+                    "Copy the command, open PowerShell as administrator, paste it and press Enter. It allows only this copy of HALO.exe, only on Private networks and only from your local network. It replaces any older rule for this copy.",
+                    "Copy command",
+                    self.copy,
+                )
+            )
+        self.buttons = []
+        for number, (text, action, fn) in enumerate(steps, 1):
+            label(f"{number}   {text}")
+            self.buttons.append(button(action, fn))
+        self.note = label(
+            "H.A.L.O. never changes firewall settings itself. This warning clears within a few seconds of the fix. If you move HALO.exe to another folder, allow it again.",
+            9,
+            MUTED,
+        )
+
+    def copy(self):
+        self.clipboard_clear()
+        self.clipboard_append(fix_command())
+        self.buttons[-1].configure(text="Copied")
+
+
 class PhoneSetup(tk.Toplevel):
     """Keep the certificate listener scoped to an explicit, temporary dialog."""
 
@@ -540,6 +639,7 @@ class PhoneSetup(tk.Toplevel):
         self.qr = tk.Label(self, bg=BG)
         self.qr.pack(pady=6)
         self.timer = label("", 10, MINT)
+        self.progress = label("", 10, MUTED)
         label(
             "Check the name and SHA-256 fingerprint on your phone before trusting this certificate. Never bypass a browser warning."
         )
@@ -629,7 +729,29 @@ class PhoneSetup(tk.Toplevel):
             text=f"{self.panel.ca.parent.name}\n{sha[:32]}\n{sha[32:]}"
         )
 
+    def show_progress(self):
+        if self.download and self.download.reached:
+            self.panel.phone_reached = True
+        if self.panel.phone_reached:
+            text, color = (
+                "Your phone reached this PC. Finish step 2, then scan the dock QR.",
+                MINT,
+            )
+        elif self.panel.firewall_problem():
+            text, color = (
+                self.panel.firewall_problem()
+                + " Close this window and choose Fix firewall.",
+                WARN,
+            )
+        else:
+            text, color = (
+                "Waiting for your phone. If its browser times out, connect it to the same network as this PC and switch off any VPN on it.",
+                MUTED,
+            )
+        self.progress.configure(text=text, fg=color)
+
     def tick(self):
+        self.show_progress()
         if self.download:
             left = int(self.download.expires - time.monotonic())
             if left <= 0 or not self.download.worker.is_alive():
@@ -651,8 +773,12 @@ class PhoneSetup(tk.Toplevel):
 
 
 class Panel:
-    def __init__(self, root, resume_ip=None, adapter=None):
+    def __init__(self, root, resume_ip=None, adapter=None, instance=None):
         self.root = root
+        self.instance = instance
+        self.firewall = FirewallCheck()
+        self.advice = ""
+        self.phone_reached = False
         self.store = Store()
         self.asus = AsusFans()
         self.server = self.thread = self.ca = None
@@ -742,7 +868,9 @@ class Panel:
         self.status = label("Starting…", 11)
         self.status.pack(fill="x", pady=(8, 0))
         self.help = label("", 9, MUTED)
+        self.help.configure(wraplength=530, justify="left")
         self.help.pack(fill="x")
+        self.fixbtn = button(root, "Fix firewall…", self.fix_firewall)
         middle = tk.Frame(root, bg=BG)
         middle.pack(fill="x", pady=12)
         self.qr = tk.Label(middle, bg=BG)
@@ -1084,6 +1212,7 @@ class Panel:
     def show(self):
         self.root.deiconify()
         self.root.lift()
+        self.root.focus_force()
 
     def cancel_code(self):
         with self.store.lock:
@@ -1123,7 +1252,53 @@ class Panel:
             self.root.after_cancel(self.tick_timer)
         self.tick_timer = self.root.after(600, self.tick)
 
+    def firewall_problem(self):
+        """A phone that got through proves more than any reading of the rules."""
+        if not (self.ca and self.server) or self.server.arrived:
+            return ""
+        return FIREWALL.get(self.firewall.state, "")
+
+    def phone_problem(self):
+        """Name the step that failed: network access, address lookup or certificate."""
+        if not (self.ca and self.server):
+            return ""
+        if self.server.refused > self.server.trusted:
+            return (
+                "A phone found this PC but refused its certificate. "
+                "Choose Set up phone and finish step 2 on that phone."
+            )
+        if self.firewall_problem():
+            return self.firewall_problem()
+        if self.phone_reached and self.stable and not self.server.arrived:
+            return (
+                "Your phone reached this PC, but has not opened the dock link yet. If its "
+                "browser cannot find the server, this network blocks local names. "
+                "Clear Stable phone link and press Connect."
+            )
+        return ""
+
+    def fix_firewall(self):
+        if self.firewall.state in FIREWALL:
+            FirewallHelp(self.root, self.firewall.state, self.firewall.public)
+
+    def check_phone_access(self):
+        if self.ca:
+            needed = [(TCP, PORT)]
+            if self.stable:
+                needed.append((UDP, MDNS))
+            if self.setup_window and self.setup_window.winfo_exists():
+                needed.append((TCP, SETUP_PORT))
+            self.firewall.poll(self.ip, needed)
+        problem = self.phone_problem()
+        self.help.configure(text=problem or self.advice, fg=WARN if problem else MUTED)
+        if self.firewall_problem():
+            self.fixbtn.pack(anchor="w", pady=(4, 0), after=self.help)
+        else:
+            self.fixbtn.pack_forget()
+
     def update_view(self):
+        if self.instance and self.instance.requested():
+            self.show()
         if time.monotonic() >= self.next_scan:
             self.next_scan = time.monotonic() + 5
             try:
@@ -1163,12 +1338,15 @@ class Panel:
             self.status.configure(text=self.url)
             if self.stable and self.server.discovery_error is True:
                 self.help.configure(
-                    text="Local name unavailable. Retry Connect or use direct IP."
+                    text="Local name unavailable. Retry Connect or use direct IP.",
+                    fg=WARN,
                 )
+                self.fixbtn.pack_forget()
                 self.qr.configure(image="", text="Retry", fg=MUTED, width=14, height=7)
                 self.pairbtn.configure(state="disabled")
             else:
                 self.pairbtn.configure(state="normal")
+                self.check_phone_access()
             live = self.server.config.app.state.live
             active = [
                 live.displays[row["id"]] for row in rows if row["id"] in live.displays
@@ -1193,16 +1371,26 @@ class Panel:
         # codes or links on screen pointing at another process.
         self.cancel_code()
         self.url = ""
+        self.fixbtn.pack_forget()
         self.port_busy = port_in_use(self.ip)
         if self.port_busy:
             self.status.configure(text=f"Port {PORT} is in use. Waiting to reconnect…")
-            self.help.configure(
-                text="Check the tray for another H.A.L.O. and use Stop & quit there."
-            )
+            owner = port_owner(self.ip)
+            if owner and os.path.basename(owner).lower().startswith("halo"):
+                text = (
+                    f"Another copy of H.A.L.O. is running from {os.path.dirname(owner)}. "
+                    "Open it from the system tray and use Stop & quit."
+                )
+            elif owner:
+                text = f"{os.path.basename(owner)} is using it. Close that program to continue."
+            else:
+                text = "Check the tray for another H.A.L.O. and use Stop & quit there."
+            self.help.configure(text=text, fg=WARN)
         else:
             self.status.configure(text="Server stopped. Select Connect to retry.")
             self.help.configure(
-                text="Check the selected address and the agent log in Data folder."
+                text="Check the selected address and the agent log in Data folder.",
+                fg=MUTED,
             )
         self.qr.configure(image="", text="Offline", fg=MUTED, width=14, height=7)
         for btn in (self.pairbtn, self.openbtn, self.exportbtn):
@@ -1274,6 +1462,8 @@ class Panel:
 
     def start(self):
         self.port_busy = False
+        self.phone_reached = False
+        self.fixbtn.pack_forget()
         self.cancel_code()
         if not self.online:
             self.server = self.thread = self.ca = None
@@ -1284,7 +1474,8 @@ class Panel:
                 else f"Waiting for {self.ip}"
             )
             self.help.configure(
-                text="Reconnect the same adapter or choose another address."
+                text="Reconnect the same adapter or choose another address.",
+                fg=MUTED,
             )
             self.qr.configure(image="", text="Offline", fg=MUTED, width=14, height=7)
             self.openbtn.configure(state="disabled")
@@ -1324,7 +1515,8 @@ class Panel:
             text = "Direct IP link. Enable Stable phone link and Connect to switch."
         else:
             text = "For a phone, select your trusted LAN or VPN address above."
-        self.help.configure(text=text)
+        self.advice = text
+        self.help.configure(text=text, fg=MUTED)
         if self.ca or self.serve:
             image = (
                 qrcode.make(self.url)
@@ -1416,6 +1608,9 @@ class Panel:
             self.thread.join(5)
 
     def quit(self):
+        # Let a new copy start while this one finishes closing.
+        if self.instance:
+            self.instance.close()
         self.asus.close()
         self.tray.stop()
         self.stop()
@@ -1433,9 +1628,20 @@ def main(resume_ip=None, adapter=None):
         level=logging.WARNING,
     )
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    instance = Instance(DATA)
     root = tk.Tk()
+    if not instance.first:
+        # Two copies would share pairings and compete for the port.
+        root.withdraw()
+        if not instance.show_first():
+            messagebox.showinfo(
+                "H.A.L.O.",
+                "H.A.L.O. is already running as administrator. Open it from the system tray.",
+            )
+        root.destroy()
+        return
     try:
-        Panel(root, resume_ip, adapter)
+        Panel(root, resume_ip, adapter, instance)
         root.mainloop()
     except Exception as exc:
         log.exception("Desktop startup failed")

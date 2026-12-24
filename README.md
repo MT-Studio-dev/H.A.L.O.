@@ -1,4 +1,4 @@
-# H.A.L.O. · MT Studio · 0.3.0-dev.2
+# H.A.L.O. · MT Studio · 0.3.0-dev.3
 
 An iPhone-first desk display for a Windows PC. Android Chrome uses the same interface. Orbit is the default theme. The Windows app includes the built web client and runs in the signed-in user's session.
 
@@ -8,15 +8,17 @@ An iPhone-first desk display for a Windows PC. Android Chrome uses the same inte
 
 [Portrait layout](docs/preview/orbit-portrait.png) · [Weather details](docs/preview/weather.png) · Previews use sample data.
 
+New here? Follow the short [setup guide](docs/SETUP.md).
+
 ## First start
 
-1. Extract the Windows x64 ZIP and open **HALO.exe** inside the **HALO** folder. If you built from source, open **release/HALO.exe**. This is an unsigned Windows x64 app. It starts in **This PC only** mode on port 8765. Run a single copy at a time.
+1. Extract the Windows x64 ZIP and open **HALO.exe** inside the **HALO** folder. If you built from source, open **release/HALO.exe**. This is an unsigned Windows x64 app. It starts in **This PC only** mode on port 8765. Opening it again shows the window that is already running.
 2. For a quick check, select **Open dashboard**. Choose the permissions for this browser, select **New pairing code** and enter the eight digits in the browser. Each code works once and expires after three minutes. If you create another code, it replaces the previous code.
 3. The window's close button hides it to the system tray. Double-click the ring to bring it back. **Stop & quit** shuts down the agent. Your PC must be awake with the agent running for live control.
 
-**Optional install.** Exit the portable copy, then run **Install.cmd** in the release folder. It copies the app to your user profile and creates a Start menu shortcut. It asks whether to launch at sign-in. To remove the installed copy and shortcuts, quit the app and run **Uninstall.cmd**. Files, settings and certificates in the data folder are preserved. Remove the H.A.L.O. certificate from your phone if you retire this host.
+**Optional install.** Exit the portable copy, then run **Install.cmd** in the release folder. It copies the app to your user profile and creates a Start menu shortcut. It asks whether to launch at sign-in. Run a newer **Install.cmd** to update. Pressing Enter keeps your earlier sign-in choice. To remove the installed copy and shortcuts, quit the app and run **Uninstall.cmd**. Files, settings and certificates in the data folder are preserved. Remove the H.A.L.O. certificate from your phone if you retire this host.
 
-**If New pairing code is disabled**, check the status above it. If port 8765 is busy, check the Windows system tray for an older H.A.L.O. window. Use **Stop & quit** in that copy. Closing the window with X only hides it. Leave the intended copy open. It retries on the same adapter within a few seconds. In earlier builds, press **Connect** again. Wait until the address appears before generating a code. You can reuse the same certificate for the same address if it is still valid and unchanged.
+**If New pairing code is disabled**, check the status above it. If port 8765 is busy, the message names the program using it. For an older H.A.L.O., check the Windows system tray. Use **Stop & quit** in that copy. Closing the window with X only hides it. Leave the intended copy open. It retries on the same adapter within a few seconds. In earlier builds, press **Connect** again. Wait until the address appears before generating a code. You can reuse the same certificate for the same address if it is still valid and unchanged.
 
 ## Connect an iPhone or Android phone
 
@@ -33,11 +35,22 @@ An iPhone-first desk display for a Windows PC. Android Chrome uses the same inte
 ### Home Wi-Fi with a stable local link
 
 1. On a trusted network, select the PC's Ethernet or Wi-Fi address. Keep **Stable phone link (.local)** checked and press **Connect**. The Windows app shows a unique address such as `https://halo-1234abcd.local:8765`. Use the name on your PC. **Remember this connection at startup** is optional and saves the selected adapter and Windows network identity. The agent still needs to be running.
-2. The app makes no Windows firewall or network profile changes. If Windows blocks access, check the [Windows network profile](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/essential-network-settings-and-tasks-in-windows). Only use Private on your own trusted network. If needed, allow inbound TCP 8765 for this app only on that Private network, restricted to the local subnet. Never forward this port from the router or expose the agent to the public internet.
+2. If Windows asks whether HALO.exe may accept connections, allow it on your trusted private network. The app makes no Windows firewall or network profile changes itself. It reads the current rules and shows **Fix firewall…** when they would keep a phone out. That window gives you a command to review and run as administrator. Allow this copy of **HALO.exe** as a program, not only TCP 8765: the .local name also needs inbound UDP 5353, and phone setup uses TCP 8766. A new or moved copy of HALO.exe needs its own rule. Check the [Windows network profile](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/essential-network-settings-and-tasks-in-windows). Only use Private on your own trusted network. Keep the rule limited to that Private network and the local subnet. Never forward these ports from the router or expose the agent to the public internet.
 3. Click **Set up phone** and scan the temporary QR on the phone. It serves only the public certificate for up to three minutes. If the phone already trusts this PC's earlier IP certificate, use the default HTTPS download. For first-time setup, choose **New phone** if shown. That option uses a temporary HTTP download on the selected trusted LAN. Check the certificate name and SHA-256 fingerprint against the PC before trusting it. If you cannot verify it, use **Export certificate** and a trusted transfer method instead. Never copy the **tls** folder. The Windows app discards the root signing key after issuing a one-year server certificate. When it expires, trust the replacement root and remove the retired one.
 4. On **iPhone**, install the downloaded profile in Settings and enable trust for the matching H.A.L.O. address under **General → About → Certificate Trust Settings**. See [Apple's certificate guide](https://support.apple.com/en-ca/102390). On **Android**, use the security settings for installing a CA certificate. Menu names depend on the phone. See [Google's certificate guide](https://support.google.com/googlepixeltablet/answer/2844832?hl=en).
 5. Close the setup window and scan the main dock QR or enter the exact HTTPS address shown. The QR contains only the address. If a certificate warning appears, stop and verify the certificate, address and date. Do not bypass the warning. For iPhone, use [Safari → Share → Add to Home Screen → Open as Web App](https://support.apple.com/en-ie/guide/iphone/iphea86e5236/27/ios/27). For Android use [Chrome's install or Add to Home screen option](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=en).
 6. **Open from the phone's Home Screen before pairing** so the code is redeemed in the intended browser session. On the PC check your permissions, generate a new code and enter it on the phone. Repeat for each device. Keep using the same .local link in the same browser or installed app.
+
+### If the phone does not connect
+
+The Windows app names the step that failed. Match it with what the phone shows.
+
+| On the phone | Likely cause | What to do |
+| --- | --- | --- |
+| The setup QR times out | Network access | Use **Fix firewall…** if shown. Put both devices on the same network, not guest Wi-Fi. Switch off any VPN on the phone. In Connection, choose your real Ethernet or Wi-Fi adapter, not one named VMware or vEthernet. |
+| The setup QR works, but the dock QR says the server or address cannot be found | Address lookup | Use **Fix firewall…** if shown. Otherwise the network or phone blocks local names. Clear **Stable phone link**, press **Connect** and set up the direct IP link. In Chrome on iPhone, allow Local Network access in Settings. |
+| The dock QR shows a certificate or privacy warning | Certificate | Do not bypass it. Finish the trust step for the same H.A.L.O. address, and check the phone's date. |
+| The dock opens and asks for a code | None | Create a **New pairing code** on the PC. |
 
 ## Reconnect or upgrade
 
@@ -215,6 +228,8 @@ npm.cmd test
 ```
 
 The browser tests use WebKit and locally installed Google Chrome. They start an isolated loopback server with simulated Windows actions and temporary pairing data. The transport check creates its own temporary trust store. Never run the test server as a regular agent.
+
+Packaging also writes **THIRD-PARTY-NOTICES.txt** and stops if a dependency has a license that is not listed in **tools/licenses.py**. Being listed is not legal clearance. Some of these licenses set conditions for sharing the executable, and the script prints them. The **Checks** workflow repeats the tests, packaging, installation and removal on a clean Windows runner.
 
 The release verifier needs port 8765 free on loopback. It compares the bundled web assets and example configuration with the current build, starts the Windows executable with temporary data, tests pairing, telemetry and revocation, and generates **SHA256SUMS.txt**. **halo-check.json** records local test results. Leave that report out of release archives. To stage a build while a portable copy is open, give both scripts the same alternate **-OutputDir**.
 

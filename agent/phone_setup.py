@@ -12,6 +12,8 @@ import uvicorn
 from starlette.responses import Response
 
 LIFETIME = 180
+# A fixed port, so that a firewall rule for ports instead of the program can cover it.
+SETUP_PORT = 8766
 TAILSCALE = "Tailscale Serve   ·   Managed HTTPS"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 
@@ -43,19 +45,26 @@ class CertificateDownload:
     """A temporary listener containing one public DER certificate, no app or API."""
 
     def __init__(self, ip, ca, previous=None):
+        self.reached = False
         self.data = ca.read_bytes()
         self.fingerprint = hashlib.sha256(self.data).hexdigest().upper()
         self.path = "/" + secrets.token_urlsafe(20) + "/HALO-Root.cer"
         self.expires = time.monotonic() + LIFETIME
         self.socket = socket.socket()
         try:
-            self.socket.bind((ip, 0))
+            try:
+                self.socket.bind((ip, SETUP_PORT))
+            except OSError:
+                self.socket.bind((ip, 0))
             self.authority = f"{ip}:{self.socket.getsockname()[1]}"
             scheme = "https" if previous else "http"
             self.url = f"{scheme}://{self.authority}{self.path}"
             tls = {}
             if previous:
-                tls = {"ssl_certfile": str(previous / "server.pem"), "ssl_keyfile": str(previous / "private.key")}
+                tls = {
+                    "ssl_certfile": str(previous / "server.pem"),
+                    "ssl_keyfile": str(previous / "private.key"),
+                }
             self.server = uvicorn.Server(
                 uvicorn.Config(
                     self.respond,
@@ -85,6 +94,7 @@ class CertificateDownload:
             self.socket.close()
 
     async def respond(self, scope, receive, send):
+        self.reached = True
         if (
             scope["method"] not in ("GET", "HEAD")
             or scope["path"] != self.path

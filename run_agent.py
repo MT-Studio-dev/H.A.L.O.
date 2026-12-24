@@ -129,6 +129,13 @@ def check():
                     panel.sensor_panel.withdraw()
                     name = phone_name(Path(folder))
                     first = certificates(Path(folder), name)[0].read_bytes()
+                    from agent.firewall import MDNS, TCP, UDP, inspect
+                    from agent.host import PORT, addresses
+
+                    results["firewall"] = all(
+                        inspect(ip, [(TCP, PORT), (UDP, MDNS)])[0]
+                        for ip in addresses().values()
+                    )
                     results.update(
                         stable=name == phone_name(Path(folder))
                         and first == certificates(Path(folder), name)[0].read_bytes()

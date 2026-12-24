@@ -1,8 +1,10 @@
-"""Run the real .cmd wrappers against a harmless stand-in for Shortcuts.ps1."""
+"""Run the real installer files without touching the user's own Start menu."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,3 +30,99 @@ def test_wrapper_runs_a_script_extracted_from_a_downloaded_zip(tmp_path, name):
     )
     expected = "True False" if name == "Install" else "False True"
     assert (tmp_path / "ran.txt").read_text().strip() == expected
+
+
+@pytest.fixture
+def setup(tmp_path):
+    """Use the real script with temporary folders in place of the user's own."""
+    source = tmp_path / "download"
+    folders = {
+        name: tmp_path / name for name in ("Folder with 'quote", "Programs", "Startup")
+    }
+    for folder in (source, folders["Programs"], folders["Startup"]):
+        folder.mkdir()
+    shutil.copy(TOOLS / "Shortcuts.ps1", source)
+    app, programs, startup = folders.values()
+
+    def run(action, answer=""):
+        return subprocess.run(
+            [
+                "powershell.exe",
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(source / "Shortcuts.ps1"),
+                "-" + action,
+                "-Folder",
+                str(app),
+                "-Programs",
+                str(programs),
+                "-Startup",
+                str(startup),
+            ],
+            input=answer + "\n",
+            capture_output=True,
+            text=True,
+            timeout=40,
+            check=False,
+        )
+
+    link = "H.A.L.O. by MT Studio.lnk"
+    return SimpleNamespace(
+        run=run,
+        source=source / "HALO.exe",
+        exe=app / "HALO.exe",
+        menu=programs / link,
+        startup=startup / link,
+    )
+
+
+def test_install_update_and_uninstall(setup):
+    setup.source.write_bytes(b"one")
+    result = setup.run("Install")
+    assert result.returncode == 0, result.stderr
+    assert setup.exe.read_bytes() == b"one"
+    assert setup.menu.exists() and not setup.startup.exists()
+    assert setup.run("Install", "y").returncode == 0 and setup.startup.exists()
+    # Pressing Enter during an update keeps the earlier sign-in choice.
+    setup.source.write_bytes(b"two")
+    assert setup.run("Install").returncode == 0
+    assert setup.exe.read_bytes() == b"two" and setup.startup.exists()
+    assert setup.run("Install", "n").returncode == 0 and not setup.startup.exists()
+    # Somebody else's shortcut with the same name is left alone.
+    setup.startup.write_bytes(b"unrelated")
+    keep = setup.exe.with_name("notes.txt")
+    keep.write_text("mine")
+    assert setup.run("Uninstall").returncode == 0
+    assert not setup.exe.exists() and not setup.menu.exists()
+    assert keep.read_text() == "mine" and setup.startup.exists()
+    keep.unlink()
+    assert setup.run("Uninstall").returncode == 0
+    assert not setup.exe.parent.exists()
+
+
+def test_running_copy_is_never_replaced_or_removed(setup):
+    setup.source.write_bytes(b"new")
+    setup.exe.parent.mkdir()
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32/ping.exe", setup.exe)
+    before = setup.exe.read_bytes()
+    process = subprocess.Popen(
+        [str(setup.exe), "-n", "40", "127.0.0.1"], stdout=subprocess.DEVNULL
+    )
+    try:
+        for action in ("Install", "Uninstall"):
+            result = setup.run(action)
+            assert result.returncode == 1 and "Stop & quit" in result.stdout
+            assert setup.exe.read_bytes() == before
+    finally:
+        process.kill()
+        process.wait(10)
+
+
+def test_failed_update_keeps_the_installed_copy(setup):
+    setup.exe.parent.mkdir()
+    setup.exe.write_bytes(b"working")
+    assert setup.run("Install").returncode != 0
+    assert setup.exe.read_bytes() == b"working"

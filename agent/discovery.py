@@ -5,6 +5,7 @@ import logging
 import re
 import secrets
 import socket
+import time
 
 import uvicorn
 from winsdk.windows.networking.connectivity import NetworkInformation
@@ -61,7 +62,34 @@ def current_address(label, ip, key, available, keys):
     return valid[0] if len(valid) == 1 else None
 
 
-class PhoneServer(uvicorn.Server):
+class SecureServer(uvicorn.Server):
+    """Tell a phone that never arrived from one that refused the certificate."""
+
+    SETTLE = 5
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.arrived = self.trusted = self.refused = 0.0
+
+    def greet(self, tls, _name, _context):
+        # Reaching this point proves the address lookup and the network path worked.
+        self.arrived = time.monotonic()
+        asyncio.get_running_loop().call_later(self.SETTLE, self.settle, tls)
+
+    def settle(self, tls):
+        # Python reports a version only once both sides accepted the handshake.
+        if tls.version():
+            self.trusted = time.monotonic()
+        else:
+            self.refused = time.monotonic()
+
+    async def startup(self, sockets=None):
+        if self.config.ssl is not None:
+            self.config.ssl.sni_callback = self.greet
+        await super().startup(sockets=sockets)
+
+
+class PhoneServer(SecureServer):
     """Publish only after a successful HTTPS bind. Withdraw on shutdown."""
 
     def __init__(self, config, hostname):

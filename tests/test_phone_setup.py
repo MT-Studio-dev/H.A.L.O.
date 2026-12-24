@@ -1,3 +1,4 @@
+import socket
 import ssl
 import time
 
@@ -5,6 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from agent import phone_setup
 from agent.discovery import phone_name
 from agent.host import LOCAL, certificates, create_server, remember_connection
 from agent.phone_setup import CertificateDownload, saved_serve, serve_origin
@@ -90,3 +92,36 @@ def test_managed_link_is_loopback_only_and_preserves_secure_pairing(tmp_path):
             assert stream.receive_json()["grants"] == []
     remember_connection(tmp_path, LOCAL, "127.0.0.1")
     assert saved_serve(tmp_path) is None
+
+
+def test_setup_uses_a_fixed_port_and_notices_the_phone(tmp_path, monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(phone_setup, "SETUP_PORT", port)
+    ca = certificates(tmp_path, phone_name(tmp_path))[0]
+    first = CertificateDownload("127.0.0.1", ca)
+    second = None
+    try:
+        assert f"http://127.0.0.1:{port}/" in first.url
+        assert not first.reached
+        # Another program holding the port must not prevent setup.
+        second = CertificateDownload("127.0.0.1", ca)
+        assert second.url.startswith("http://127.0.0.1:")
+        assert f":{port}/" not in second.url
+        for _ in range(150):
+            if first.server.started:
+                break
+            time.sleep(0.04)
+        assert httpx.get(first.url, trust_env=False).is_success
+        assert first.reached and not second.reached
+    finally:
+        first.close()
+        if second:
+            second.close()
+    # Refresh QR reopens the same port, so a firewall rule keeps working.
+    again = CertificateDownload("127.0.0.1", ca)
+    try:
+        assert f":{port}/" in again.url
+    finally:
+        again.close()

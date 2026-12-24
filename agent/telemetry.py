@@ -70,6 +70,9 @@ def drives():
     return values
 
 
+VIRTUAL = ("loopback", "vethernet", "vmware", "virtualbox")
+
+
 def counters():
     net = psutil.net_io_counters(pernic=True)
     # Exclude loopback, VM bridges and disconnected adapters.
@@ -77,9 +80,7 @@ def counters():
     adapters = {
         n: (s.bytes_recv, s.bytes_sent)
         for n, s in net.items()
-        if n in stats
-        and stats[n].isup
-        and not n.lower().startswith(("loopback", "vethernet", "vmware", "virtualbox"))
+        if n in stats and stats[n].isup and not n.lower().startswith(VIRTUAL)
     }
     disk = psutil.disk_io_counters()
     return (

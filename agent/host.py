@@ -14,26 +14,42 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from .discovery import NAME, PhoneServer, phone_name
+from .discovery import NAME, PhoneServer, SecureServer, phone_name
 from .phone_setup import serve_origin
 from .server import make_app
 from .store import GRANTS, Store
+from .telemetry import VIRTUAL
 
 LOCAL = "This PC only"
 PORT = 8765
 
 
-def port_in_use(ip, port=PORT):
-    """Check for an existing local listener without connecting to it."""
+def port_listeners(ip, port=PORT):
+    """Find existing local listeners without connecting to them."""
     try:
-        return any(
-            entry.status == psutil.CONN_LISTEN
+        return [
+            entry.pid
+            for entry in psutil.net_connections(kind="tcp4")
+            if entry.status == psutil.CONN_LISTEN
             and entry.laddr.port == port
             and entry.laddr.ip in (ip, "0.0.0.0")
-            for entry in psutil.net_connections(kind="tcp4")
-        )
+        ]
     except (psutil.Error, OSError):
-        return False
+        return []
+
+
+def port_in_use(ip, port=PORT):
+    return bool(port_listeners(ip, port))
+
+
+def port_owner(ip, port=PORT):
+    """The program to close, or None when Windows does not say."""
+    for pid in port_listeners(ip, port):
+        try:
+            return psutil.Process(pid).exe() or None
+        except (psutil.Error, OSError):
+            continue
+    return None
 
 
 def lan_address(ip):
@@ -50,7 +66,11 @@ def lan_address(ip):
 def addresses():
     result = {LOCAL: "127.0.0.1"}
     stats = psutil.net_if_stats()
-    for name, items in psutil.net_if_addrs().items():
+    # A phone can rarely reach a virtual machine's adapter. List those last.
+    adapters = sorted(
+        psutil.net_if_addrs().items(), key=lambda a: a[0].lower().startswith(VIRTUAL)
+    )
+    for name, items in adapters:
         if name not in stats or not stats[name].isup:
             continue
         for item in items:
@@ -226,7 +246,10 @@ def create_server(store, ip, port=PORT, *, stable=False, serve=None):
         timeout_graceful_shutdown=3,
         **ssl,
     )
-    server = PhoneServer(config, hostname) if hostname else uvicorn.Server(config)
+    if hostname:
+        server = PhoneServer(config, hostname)
+    else:
+        server = SecureServer(config) if ssl else uvicorn.Server(config)
     return server, url, ca
 
 

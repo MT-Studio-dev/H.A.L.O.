@@ -5,8 +5,8 @@ $release = (Resolve-Path -LiteralPath $OutputDir).Path
 $exe = Join-Path $release "HALO.exe"
 $version = (Get-Content -LiteralPath (Join-Path $root "package.json") -Raw | ConvertFrom-Json).version
 $files = @(
-    "HALO.exe", "README.md", "Install.cmd", "Uninstall.cmd", "Shortcuts.ps1",
-    "docs/preview/orbit-landscape.png", "docs/preview/orbit-portrait.png", "docs/preview/weather.png"
+    "HALO.exe", "README.md", "THIRD-PARTY-NOTICES.txt", "Install.cmd", "Uninstall.cmd", "Shortcuts.ps1",
+    "docs/SETUP.md", "docs/preview/orbit-landscape.png", "docs/preview/orbit-portrait.png", "docs/preview/weather.png"
 )
 foreach ($name in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $release $name) -PathType Leaf)) {
@@ -40,7 +40,7 @@ $report = Get-Item -LiteralPath (Join-Path $release "halo-check.json")
 if ($report.LastWriteTime -lt $started) { throw "Runtime report is missing" }
 $result = Get-Content -LiteralPath $report.FullName -Raw | ConvertFrom-Json
 if ($result.error -or $result.version -ne $version -or $result.page -ne 200) { throw "Inspect halo-check.json" }
-foreach ($key in @("started","protected","paired","revoked","telemetry","sensors","stable","permissions","services","agenda","devices","ca")) {
+foreach ($key in @("started","protected","paired","revoked","telemetry","sensors","stable","permissions","services","agenda","devices","firewall","ca")) {
     if (!$result.$key) { throw "Failed check $key" }
 }
 $checksums = foreach ($name in $files) {

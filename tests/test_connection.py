@@ -10,15 +10,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import psutil
 import pytest
 
-from agent import VERSION, desktop
+from agent import VERSION, desktop, host
 from agent.discovery import current_address, phone_name
 from agent.host import (
     LOCAL,
     certificates,
     choose_connection,
     port_in_use,
+    port_owner,
     preference,
     remember_connection,
     saved_connection,
@@ -31,6 +33,21 @@ ETH = ("Ethernet    " + IP, IP)
 WIFI = ("Wi-Fi    " + IP, IP)
 KEY = "a" * 32 + ":" + "b" * 32
 NEW = ("Ethernet    192.168.20.18", "192.168.20.18")
+
+
+def double(**values):
+    """A running server that no phone has contacted yet."""
+    return Mock(
+        **{"started": True, "arrived": 0.0, "trusted": 0.0, "refused": 0.0, **values}
+    )
+
+
+@pytest.fixture(autouse=True)
+def firewall(monkeypatch):
+    """Never read this PC's real firewall from a panel test."""
+    check = Mock(state="open", public=False)
+    monkeypatch.setattr(desktop, "FirewallCheck", lambda: check)
+    return check
 
 
 def test_address_change_keeps_the_selected_adapter_and_network():
@@ -141,6 +158,8 @@ def test_phone_setup_dialog_switches_links_and_stops_on_close(tmp_path, tk_app):
         ip=ip,
         store=Store(tmp_path),
         ca=certificates(tmp_path, phone_name(tmp_path))[0],
+        phone_reached=False,
+        firewall_problem=lambda: "",
     )
     dialog = desktop.PhoneSetup(panel)
     dialog.withdraw()
@@ -174,7 +193,7 @@ def test_panel_recovers_after_dhcp_and_restart(tmp_path, monkeypatch, tk_app):
 
     def start(_store, ip, stable=False):
         assert stable
-        server = Mock(started=True, discovery_error=False)
+        server = double(discovery_error=False)
         stop = threading.Event()
         server.run = lambda: stop.wait(8)
         workers.append((ip, stop))
@@ -269,7 +288,7 @@ def test_panel_waits_for_original_adapter(tmp_path, monkeypatch, tk_app):
     monkeypatch.setattr(desktop, "addresses", lambda: offline)
     monkeypatch.setattr(desktop, "Store", lambda: store)
     monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
-    server = Mock(started=True)
+    server = double()
     stop = threading.Event()
     server.run = lambda: stop.wait(2)
     start = Mock(return_value=(server, f"https://{IP}:8765", ca))
@@ -325,7 +344,7 @@ def test_port_conflict_recovers_pairing_on_same_adapter(tmp_path, monkeypatch, t
         desktop, "port_in_use", lambda ip: port_in_use("127.0.0.1", port)
     )
     blocked = Mock(started=False)
-    ready = Mock(started=True)
+    ready = double()
     quit_server = threading.Event()
     ready.run = lambda: quit_server.wait(5)
     url = f"https://{IP}:8765"
@@ -444,7 +463,7 @@ def test_panel_tolerates_a_brief_network_lookup_failure(tmp_path, monkeypatch, t
 
     def start(_store, ip, stable=False):
         starts.append(ip)
-        return Mock(started=True, discovery_error=False), "https://test:8765", None
+        return double(discovery_error=False), "https://test:8765", None
 
     monkeypatch.setattr(desktop, "create_server", start)
     root = desktop.tk.Toplevel(tk_app)
@@ -513,3 +532,159 @@ def test_panel_keeps_refreshing_after_an_error(tmp_path, monkeypatch, tk_app):
         root.destroy()
     del panel, root
     gc.collect()
+
+
+@pytest.fixture
+def phone_panel(tmp_path, monkeypatch, tk_app):
+    """A panel serving the stable link, without a real server, tray or adapter."""
+    store = Store(tmp_path)
+    ca = certificates(tmp_path, phone_name(tmp_path))[0]
+    remember_connection(tmp_path, *ETH, KEY)
+    server = double(discovery_error=False)
+    stop = threading.Event()
+    server.run = lambda: stop.wait(20)
+    monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY, ETH]))
+    monkeypatch.setattr(desktop, "network_keys", lambda: {IP: KEY})
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(
+        desktop, "create_server", lambda *_a, **_k: (server, "https://test:8765", ca)
+    )
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    panel = desktop.Panel(root, instance=Mock(requested=lambda: False))
+    yield panel
+    stop.set()
+    root.destroy()
+    del panel, root
+    gc.collect()
+
+
+def test_panel_names_the_step_that_failed(phone_panel, firewall):
+    panel, server = phone_panel, phone_panel.server
+
+    def shown():
+        panel.tick()
+        assert not panel.tick_error
+        return panel.help.cget("text"), bool(panel.fixbtn.winfo_manager())
+
+    normal = shown()
+    assert "Set up phone once" in normal[0] and not normal[1]
+    assert firewall.poll.call_args.args == (IP, [(6, 8765), (17, 5353)])
+    # Network access
+    firewall.state = "missing"
+    text, fix = shown()
+    assert "no rule for this copy" in text and fix
+    firewall.state = "open"
+    assert shown() == normal
+    # Address lookup. The phone downloaded the certificate from the numeric address.
+    panel.phone_reached = True
+    text, fix = shown()
+    assert "blocks local names" in text and not fix
+    firewall.state = "blocked"
+    assert "is blocking this copy" in shown()[0]
+    # Certificate. Arriving proves that neither the lookup nor the firewall is at fault.
+    server.arrived = server.refused = 10.0
+    text, fix = shown()
+    assert "refused its certificate" in text and not fix
+    server.trusted = 11.0
+    assert shown() == normal
+
+
+def test_setup_window_checks_its_own_port_and_reports_the_phone(phone_panel, firewall):
+    panel = phone_panel
+    panel.ip = "127.0.0.1"
+    panel.open_or_setup()
+    window = panel.setup_window
+    window.withdraw()
+    try:
+        assert "Waiting for your phone" in window.progress.cget("text")
+        panel.check_phone_access()
+        assert (6, desktop.SETUP_PORT) in firewall.poll.call_args.args[1]
+        firewall.state = "missing"
+        window.show_progress()
+        assert "Fix firewall" in window.progress.cget("text")
+        window.download.reached = True
+        window.show_progress()
+        assert "reached this PC" in window.progress.cget("text")
+        assert panel.phone_reached
+    finally:
+        window.destroy()
+
+
+@pytest.mark.parametrize("state", ["missing", "blocked", "shields"])
+@pytest.mark.parametrize("public", [True, False])
+def test_firewall_help_only_copies_a_command(tk_app, monkeypatch, state, public):
+    opened = []
+    monkeypatch.setattr(desktop.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(desktop, "fix_command", lambda: "example command")
+    copied = []
+    monkeypatch.setattr(desktop.FirewallHelp, "clipboard_clear", lambda _s: None)
+    monkeypatch.setattr(
+        desktop.FirewallHelp, "clipboard_append", lambda _s, text: copied.append(text)
+    )
+    window = desktop.FirewallHelp(tk_app, state, public)
+    window.withdraw()
+    try:
+        for button in window.buttons:
+            button.invoke()
+    finally:
+        window.destroy()
+    assert len(window.buttons) == 1 + public
+    assert copied == ([] if state == "shields" else ["example command"])
+    assert all(link.startswith(("ms-settings:", "windowsdefender:")) for link in opened)
+
+
+def test_port_conflict_names_the_other_program(phone_panel, monkeypatch):
+    panel = phone_panel
+    monkeypatch.setattr(desktop, "port_in_use", lambda _ip: True)
+    for path, expected in (
+        (r"D:\\Old\\HALO\\HALO.exe", r"running from D:\\Old\\HALO"),
+        (r"C:\\Tools\\other.exe", "other.exe is using it"),
+        (None, "Check the tray"),
+    ):
+        monkeypatch.setattr(desktop, "port_owner", lambda _ip, path=path: path)
+        panel.stopped()
+        assert expected in panel.help.cget("text")
+        assert panel.pairbtn.cget("state") == "disabled"
+
+
+def test_port_owner_is_the_listening_program():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert port_owner("127.0.0.1", port) == psutil.Process().exe()
+    assert port_owner("127.0.0.1", port) is None
+
+
+def test_second_launch_opens_the_running_window(phone_panel):
+    phone_panel.show = Mock()
+    phone_panel.tick()
+    assert not phone_panel.show.called
+    phone_panel.instance.requested = lambda: True
+    phone_panel.tick()
+    phone_panel.show.assert_called_once()
+
+
+def test_virtual_machine_adapters_are_listed_last(monkeypatch):
+    def adapter(ip):
+        return [SimpleNamespace(family=socket.AF_INET, address=ip)]
+
+    names = {
+        "VMware Network Adapter VMnet1": adapter("192.168.64.1"),
+        "vEthernet (WSL)": adapter("172.17.0.1"),
+        "Wi-Fi": adapter("192.168.20.7"),
+    }
+    monkeypatch.setattr(host.psutil, "net_if_addrs", lambda: names)
+    monkeypatch.setattr(
+        host.psutil,
+        "net_if_stats",
+        lambda: {name: SimpleNamespace(isup=True) for name in names},
+    )
+    assert list(host.addresses().values()) == [
+        "127.0.0.1",
+        "192.168.20.7",
+        "192.168.64.1",
+        "172.17.0.1",
+    ]

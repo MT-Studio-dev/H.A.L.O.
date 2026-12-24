@@ -1,0 +1,69 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - run: npm ci
+      - run: ruff check agent tests tools run_agent.py
+      - run: ruff format --check agent tests tools run_agent.py
+      - run: npx prettier --check src public/sw.js "tests/*.ts"
+      - run: npm run build
+      - run: python -m pytest -q
+      - run: npx playwright install webkit
+      - run: npm test
+
+  package:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - run: npm ci
+      - run: npm run build
+      - run: ./tools/package.ps1 -OutputDir release
+      - run: ./tools/verify-release.ps1 -OutputDir release
+      # This runner is a clean Windows PC, so use the real Start menu and profile here.
+      - name: Install, update and uninstall
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\MT Studio\HALO\HALO.exe"
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'H.A.L.O. by MT Studio.lnk'
+          foreach ($round in 'install', 'update') {
+            'n' | cmd.exe /d /c release\Install.cmd
+            if ($LASTEXITCODE -or !(Test-Path $exe) -or !(Test-Path $menu)) { throw "$round failed" }
+          }
+          cmd.exe /d /c release\Uninstall.cmd
+          if ($LASTEXITCODE -or (Test-Path $exe) -or (Test-Path $menu)) { throw 'uninstall failed' }

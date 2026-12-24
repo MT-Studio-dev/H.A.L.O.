@@ -1,6 +1,6 @@
 {
   "name": "halo-dock",
-  "version": "0.3.0-dev.2",
+  "version": "0.3.0-dev.3",
   "description": "H.A.L.O. by MT Studio",
   "scripts": {
     "build": "tsc --noEmit && vite build",
