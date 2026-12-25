@@ -109,7 +109,7 @@ class CertificateDownload:
         ):
             response = Response(status_code=404)
         elif NOT_SAFARI.search(headers.get(b"user-agent", b"")):
-            self.wrong_browser = True
+            self.wrong_browser = time.monotonic()
             response = Response(
                 "On iPhone, this certificate installs from Safari.\n\n"
                 "Copy this page's address and open it in Safari.",
@@ -117,7 +117,7 @@ class CertificateDownload:
                 headers={"Cache-Control": "no-store"},
             )
         else:
-            self.reached = True
+            self.reached = time.monotonic()
             response = Response(
                 self.data,
                 media_type="application/x-x509-ca-cert",

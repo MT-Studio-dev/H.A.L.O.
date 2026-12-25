@@ -19,6 +19,9 @@ DATA = Path(
     os.getenv("HALO_DATA", Path(os.environ["LOCALAPPDATA"]) / "MT Studio" / "HALO")
 )
 GRANTS = ("control", "power", "share", "integrations")
+WATCH = [
+    "pc"
+]  # Instead of the grants above: another PC, which may only watch this one.
 SESSION_SECONDS = 90 * 86400
 
 
@@ -50,6 +53,9 @@ class Store:
         )
         self.sql(
             "CREATE TABLE IF NOT EXISTS audit (stamp INTEGER, device TEXT, action TEXT, result TEXT)"
+        )
+        self.sql(
+            "CREATE TABLE IF NOT EXISTS layouts (device TEXT PRIMARY KEY, name TEXT, stamp REAL, look TEXT)"
         )
 
     def set_fps_file(self, file):
@@ -129,16 +135,18 @@ class Store:
             self.pending = (
                 code,
                 time.monotonic() + 180,
-                [g for g in GRANTS if g in grants],
+                grants if grants == WATCH else [g for g in GRANTS if g in grants],
             )
         return code
 
-    def redeem(self, code, name):
+    def redeem(self, code, name, pc=False):
         with self.lock:
             if not self.pending:
                 return None
             secret, expires, grants = self.pending
             if time.monotonic() >= expires or not secrets.compare_digest(secret, code):
+                return None
+            if pc != (grants == WATCH):
                 return None
             self.pending = None
         return self.add(name, grants)
@@ -175,7 +183,7 @@ class Store:
 
     def update_grants(self, uid, grants, previous):
         """Change one existing pairing from the Windows UI without extending it."""
-        if any(key not in GRANTS for key in grants):
+        if any(key not in GRANTS for key in grants) or json.loads(previous) == WATCH:
             raise ValueError("Unknown permission")
         selected = [key for key in GRANTS if key in grants]
         # Compare the original grants too. Another open editor may be stale.
@@ -192,6 +200,38 @@ class Store:
             self.access_changes[uid] += 1
         self.audit(changed[0], "permissions", ", ".join(selected) or "monitor only")
         return True
+
+    def save_look(self, device, look):
+        """Keep a display's look, also for the time after it was paired again."""
+        self.sql(
+            "INSERT OR REPLACE INTO layouts VALUES (?,?,?,?)",
+            device["id"],
+            device["name"],
+            time.time(),
+            look,
+        )
+        self.sql(
+            "DELETE FROM layouts WHERE device NOT IN (SELECT device FROM layouts ORDER BY stamp DESC LIMIT 12)"
+        )
+
+    def looks(self, device):
+        """Every saved look, newest first, as this display may see it."""
+        result = []
+        for row in self.sql("SELECT * FROM layouts ORDER BY stamp DESC"):
+            look = json.loads(row["look"])
+            if "control" not in device["grants"]:
+                # These name the apps on this PC.
+                look.pop("macros", None)
+                look.pop("shortcuts", None)
+            result.append(
+                {
+                    "own": row["device"] == device["id"],
+                    "name": row["name"],
+                    "saved": round(row["stamp"] * 1000),
+                    "look": look,
+                }
+            )
+        return result
 
     def revoke(self, uid):
         self.sql("DELETE FROM devices WHERE id=?", uid)

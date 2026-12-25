@@ -9,6 +9,7 @@ from wakeonlan import send_magic_packet
 
 from .agenda import watch_agenda
 from .devices import Broker, Home
+from .pcs import watch_pcs
 from .sensors import fps_file_sample, hardware, local_hardware
 from .weather import Coordinates, Forecasts
 from .workspace import watch_workspace
@@ -138,6 +139,7 @@ class Integrations:
                 jobs = [
                     watch_workspace(cfg, self.data, http),
                     watch_agenda(cfg, self.data),
+                    watch_pcs(cfg, self.data),
                 ]
                 if cfg.get("obs"):
                     jobs.append(

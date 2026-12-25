@@ -14,6 +14,7 @@ You need Windows 11 x64 and a phone on the same home network. Allow about ten mi
 2. Keep **Stable phone link (.local)** checked. Check **Remember this connection at startup**, and answer Y when **Install.cmd** asks about Windows sign-in, so that the link returns after a restart. The first time the PC uses another network, such as Wi-Fi instead of the cable, choose that adapter and press **Connect** once. After that H.A.L.O. moves by itself.
 3. Press **Connect**. If Windows asks about network access, allow it on your private network.
 4. If **Fix firewall…** appears, open it and follow the steps.
+5. A sleeping PC cannot talk to your phone. Check **Keep PC awake for the dock** to prevent that at your desk. Closing the lid still puts a laptop to sleep, unless you change that in Windows. H.A.L.O. shows you where.
 
 ## 3. Trust the certificate, once per phone
 
@@ -45,7 +46,13 @@ Start with **PC controls & apps** only. You can change access later with **Edit 
 | PC controls & apps | Change volume, brightness and audio output, control playback, open approved apps, lock the PC |
 | Sleep, restart & off | Use the power actions, after confirming each one |
 | Files, clipboard & screenshots | Take a screenshot, read or set the clipboard, send and receive files |
-| Connected services | See weather, services, calendar and sensors. Use OBS, MQTT, Home Assistant and Wake-on-LAN actions |
+| Connected services | See weather, your other PCs, services, calendar and sensors. Use OBS, MQTT, Home Assistant and Wake-on-LAN actions |
+
+If another display already has its own layout, the phone offers to take it over.
+
+## 5. Add your other PCs (optional)
+
+One phone can show several PCs. On the PC you want to see, choose **Other PCs → New code**. On the PC that your phone uses, choose **Other PCs** and enter the link and the code. Give the phone **Connected services** access with **Edit permissions**. Then tap the profile name at the top right of the dock and choose **PCs**. The [README](../README.md#several-pcs-on-one-dock) has the details.
 
 ## If the phone does not connect
 

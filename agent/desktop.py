@@ -14,6 +14,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+import psutil
 import pystray
 import qrcode
 from PIL import Image, ImageTk
@@ -36,6 +37,7 @@ from .host import (
     remember_connection,
 )
 from .instance import Instance
+from .pc_editor import PcEditor
 from .phone_setup import (
     SETUP_PORT,
     TAILSCALE,
@@ -43,11 +45,12 @@ from .phone_setup import (
     saved_serve,
     serve_origin,
 )
-from .store import DATA, ROOT, SESSION_SECONDS, Store
+from .store import DATA, ROOT, SESSION_SECONDS, WATCH, Store
 from .workspace import workspace_settings
 
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
 WARN = "#ffce73"
+LID = "/name Microsoft.PowerOptions /page pageGlobalSettings"
 log = logging.getLogger(__name__)
 diary = logging.getLogger("agent.connection")
 ACCESS = {
@@ -616,6 +619,14 @@ def slept():
     return time.monotonic() - awake.value / 1e7
 
 
+def hold_awake(on):
+    """Stop Windows from sleeping by itself. The screen may still turn off.
+
+    Windows drops this request together with the thread that made it.
+    """
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
 class PhoneSetup(tk.Toplevel):
     """Keep the certificate listener scoped to an explicit, temporary dialog."""
 
@@ -757,9 +768,9 @@ class PhoneSetup(tk.Toplevel):
     def show_progress(self):
         wrong_browser = self.download and self.download.wrong_browser
         if self.download and self.download.reached:
-            self.reached = True
+            self.reached = self.download.reached
         if self.reached or wrong_browser:
-            self.panel.phone_reached = True
+            self.panel.phone_reached = self.reached or wrong_browser
         if self.reached:
             text, color = (
                 "Your phone has the certificate. Finish step 2, then scan the dock QR. If iPhone Settings shows no profile, open the link in Safari.",
@@ -816,7 +827,7 @@ class Panel:
         self.instance = instance
         self.firewall = FirewallCheck()
         self.advice = ""
-        self.phone_reached = False
+        self.phone_reached = 0.0  # When a phone last fetched the certificate.
         self.store = Store()
         self.asus = AsusFans()
         self.server = self.thread = self.ca = None
@@ -841,10 +852,11 @@ class Panel:
         self.problem = ""
         self.follow = tk.BooleanVar(value=self.stable or self.target == LOCAL)
         self.asleep, self.last_view = slept(), time.monotonic()
+        self.awake, self.phone_seen = False, float("-inf")
         self.next_scan = self.last_view + 5
         self.port_busy = False
         self.url = ""
-        self.sensor_panel = None
+        self.sensor_panel = self.pc_window = None
         root.title("H.A.L.O.   ·   MT Studio")
         root.configure(bg=BG, padx=22, pady=16)
         root.resizable(False, False)
@@ -877,6 +889,7 @@ class Panel:
         button(heading, "Services", lambda: ServiceEditor(self)).pack(
             side="right", padx=(8, 0)
         )
+        button(heading, "Other PCs", self.show_pcs).pack(side="right")
         label("Connection", 10, MUTED).pack(fill="x", pady=(12, 4))
         line = tk.Frame(root, bg=BG)
         line.pack(fill="x")
@@ -887,28 +900,41 @@ class Panel:
         self.network.pack(side="left", expand=True, fill="x", ipady=4)
         button(line, "Connect", self.connect, True).pack(side="right", padx=(8, 0))
         self.remember = tk.BooleanVar(value=saved_label != LOCAL or bool(self.serve))
-        tk.Checkbutton(
-            root,
-            text="Stable phone link (.local) · Keep pairing when IP changes",
-            variable=self.follow,
-            bg=BG,
-            fg=FG,
-            activebackground=BG,
-            activeforeground=MINT,
-            selectcolor=PANEL,
-            font=("Segoe UI", 10),
-        ).pack(anchor="w", pady=(4, 0))
-        tk.Checkbutton(
-            root,
-            text="Remember this connection at startup",
-            variable=self.remember,
-            bg=BG,
-            fg=FG,
-            activebackground=BG,
-            activeforeground=MINT,
-            selectcolor=PANEL,
-            font=("Segoe UI", 10),
-        ).pack(anchor="w", pady=(4, 0))
+        self.stay = tk.BooleanVar(value=self.store.cfg.get("stay_awake") is True)
+        boxes = tk.Frame(root, bg=BG)
+        boxes.pack(fill="x")
+        for text, variable, save, place in (
+            (
+                "Stable phone link (.local) · Keep pairing when IP changes",
+                self.follow,
+                "",
+                {"row": 0, "columnspan": 2},
+            ),
+            (
+                "Remember this connection at startup",
+                self.remember,
+                "",
+                {"row": 1},
+            ),
+            (
+                "Keep PC awake for the dock",
+                self.stay,
+                self.save_stay,
+                {"row": 1, "column": 1, "padx": (10, 0)},
+            ),
+        ):
+            tk.Checkbutton(
+                boxes,
+                text=text,
+                variable=variable,
+                command=save,
+                bg=BG,
+                fg=FG,
+                activebackground=BG,
+                activeforeground=MINT,
+                selectcolor=PANEL,
+                font=("Segoe UI", 10),
+            ).grid(sticky="w", pady=(4, 0), **place)
         self.status = label("Starting…", 11)
         self.status.pack(fill="x", pady=(8, 0))
         self.help = label("", 9, MUTED)
@@ -1007,8 +1033,14 @@ class Panel:
             return
         if self.tick_timer is not None:
             self.root.after_cancel(self.tick_timer)
-        self.remember = self.follow = None
+        self.remember = self.follow = self.stay = None
         self.grants.clear()
+
+    def show_pcs(self):
+        if self.pc_window and self.pc_window.winfo_exists():
+            self.pc_window.lift()
+        else:
+            self.pc_window = PcEditor(self, (BG, PANEL, FG, MUTED, MINT))
 
     def show_sensors(self):
         if self.sensor_panel and self.sensor_panel.winfo_exists():
@@ -1300,9 +1332,13 @@ class Panel:
         """A phone that got through proves that the reading it met is harmless."""
         if not (self.ca and self.server):
             return ""
-        state = self.firewall.state
-        if self.server.arrived > self.proof and state:
-            self.proof, self.harmless = self.server.arrived, state
+        state, arrived = (
+            self.firewall.state,
+            max(self.server.visits().values(), default=0),
+        )
+        # It goes back when the visitor turns out to be another PC.
+        if arrived != self.proof and state:
+            self.proof, self.harmless = arrived, arrived and state
         return "" if state == self.harmless else FIREWALL.get(state, "")
 
     def phone_problem(self):
@@ -1316,7 +1352,7 @@ class Panel:
                 "bypassed": f"A phone opened {host} past a certificate warning, so its "
                 "connection is not protected. ",
                 "refused": f"A phone found {host} but does not trust its certificate. ",
-                "unfinished": f"A phone found {host} but did not finish connecting. If it "
+                "unfinished": f"A phone or PC found {host} but did not finish connecting. If it "
                 "shows a certificate warning: ",
             }[trouble]
             if host == server.shown:
@@ -1329,9 +1365,8 @@ class Panel:
         if self.firewall_problem():
             return self.firewall_problem()
         if (
-            self.phone_reached
-            and self.stable
-            and server.shown not in server.visited
+            self.stable
+            and server.visits().get(server.shown, 0) < self.phone_reached
             and not (self.setup_window and self.setup_window.winfo_exists())
         ):
             return (
@@ -1390,6 +1425,7 @@ class Panel:
         self.asus.poll()
         if self.server and self.server.started:
             self.server.config.app.state.live.asus = self.asus.data
+        self.keep_awake()
         rows = self.store.devices()
         if self.rows != rows:
             selection = self.devices.curselection()
@@ -1397,7 +1433,12 @@ class Panel:
             self.rows = rows
             self.devices.delete(0, "end")
             for index, row in enumerate(rows):
-                grants = ", ".join(json.loads(row["grants"])) or "Monitor only"
+                grants = json.loads(row["grants"])
+                grants = (
+                    "Another PC"
+                    if grants == WATCH
+                    else ", ".join(grants) or "Monitor only"
+                )
                 if row["issued"] + SESSION_SECONDS <= time.time():
                     grants = "Expired"
                 self.devices.insert(
@@ -1410,7 +1451,10 @@ class Panel:
             self.stopped()
         pending = self.store.pending
         seconds = int(pending[1] - time.monotonic()) if pending else 0
-        if seconds > 0:
+        if seconds > 0 and pending[2] == WATCH:
+            self.code.configure(text="— — — —")
+            self.expiry.configure(text="The code for another PC is in Other PCs")
+        elif seconds > 0:
             self.code.configure(text=pending[0][:4] + "  " + pending[0][4:])
             self.expiry.configure(text=f"Single use   ·   {seconds}s remaining")
         else:
@@ -1446,6 +1490,48 @@ class Panel:
                 if screen.weather:
                     heading += "  ·  Weather"
             self.root.title(heading)
+
+    def save_stay(self):
+        try:
+            self.store.update_settings({"stay_awake": self.stay.get()})
+        except (OSError, TypeError, ValueError):
+            self.stay.set(not self.stay.get())
+            messagebox.showerror(
+                "H.A.L.O.",
+                "Could not save this choice. Check config.json in Data folder.",
+                parent=self.root,
+            )
+            return
+        # No program can overrule the lid, and it is what puts most laptops to sleep.
+        if (
+            self.stay.get()
+            and psutil.sensors_battery()
+            and messagebox.askyesno(
+                "Keep PC awake",
+                "This PC now stays awake while a phone shows the dock. On battery that ends at 30 %.\n\n"
+                "Closing the lid or pressing the power button still puts it to sleep. "
+                "To change that for the lid, choose Do nothing for it in Windows.\n\n"
+                "Open that Windows setting?",
+                parent=self.root,
+            )
+        ):
+            os.startfile("control.exe", arguments=LID)
+
+    def keep_awake(self):
+        """Hold off sleep for the phones. Allow for a short gap in the Wi-Fi."""
+        if self.server:
+            live = self.server.config.app.state.live
+            low = live.values.get("plugged") is False and live.values["battery"] < 30
+            if not low:
+                self.phone_seen = max(self.phone_seen, live.phone_seen)
+        wanted = self.stay.get() and time.monotonic() - self.phone_seen < 120
+        # Ask again each time, because Windows forgets it when somebody closes the lid.
+        hold_awake(wanted)
+        if wanted != self.awake:
+            self.awake = wanted
+            diary.info(
+                "The PC %s", "stays awake for a phone" if wanted else "may sleep"
+            )
 
     def stopped(self):
         if self.setup_window and self.setup_window.winfo_exists():
@@ -1492,6 +1578,13 @@ class Panel:
             messagebox.showinfo(
                 "Permissions",
                 "This pairing expired. Create a new pairing code.",
+                parent=self.root,
+            )
+            return
+        if json.loads(row["grants"]) == WATCH:
+            messagebox.showinfo(
+                "Permissions",
+                "This is another PC. It can only see the load, temperatures and uptime of this one.",
                 parent=self.root,
             )
             return
@@ -1574,7 +1667,7 @@ class Panel:
 
     def start(self):
         self.port_busy = False
-        self.phone_reached = False
+        self.phone_reached = 0.0
         self.proof, self.harmless = 0.0, None
         self.fixbtn.pack_forget()
         self.cancel_code()

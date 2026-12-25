@@ -5,19 +5,24 @@ from fastapi.testclient import TestClient
 
 from agent import windows
 from agent.server import API, CONTROL, LINKS, POWER, make_app
-from agent.store import GRANTS, Store
+from agent.store import GRANTS, WATCH, Store
 
 URL = "http://127.0.0.1:8765"
 HEADERS = {"origin": URL, "x-halo": "dock"}
-OPEN, PAIRED = "open", "paired"
+# WATCHING also admits another PC, which may do nothing else.
+OPEN, WATCHING, PAIRED = "open", "watching", "paired"
 ACCESS = {
     ("POST", "/pair"): OPEN,  # Needs the one-time code instead.
-    ("POST", "/forget"): PAIRED,
+    ("GET", "/summary"): WATCHING,
+    ("POST", "/forget"): WATCHING,
     ("GET", "/status"): PAIRED,
     ("GET", "/connection"): PAIRED,
     ("POST", "/weather/places"): "integrations",
     ("POST", "/weather/forecast"): "integrations",
     ("POST", "/display"): PAIRED,
+    ("POST", "/standby"): PAIRED,
+    ("POST", "/layout"): PAIRED,
+    ("GET", "/layouts"): PAIRED,  # Without the names of apps for a monitor.
     ("GET", "/metrics"): PAIRED,
     ("WS", "/live"): PAIRED,
     ("POST", "/prepare/{key}"): "power",
@@ -101,10 +106,24 @@ def test_endpoints_listed_as_paired_need_no_extra_permission(dock):
     for (method, path), listed in sorted(
         ACCESS.items(), key=lambda item: item[0][1] == "/forget"
     ):
-        if listed == PAIRED and method != "WS" and path != "/actions/{key}":
+        if listed not in (WATCHING, PAIRED) or method == "WS":
+            continue
+        if path != "/actions/{key}":
             response = client.request(method, API + path, json={})
             assert response.status_code != 401, path
             assert "not granted" not in response.text, path
+
+
+def test_another_pc_reaches_only_the_summary(dock):
+    store, _, client = dock
+    client.cookies.set("halo_local", store.add("Desk", WATCH))
+    for (method, path), listed in sorted(
+        ACCESS.items(), key=lambda item: item[0][1] == "/forget"
+    ):
+        if listed != OPEN and method != "WS":
+            url = API + path.format(key="sleep")
+            refused = client.request(method, url, json={}).status_code == 403
+            assert refused == (listed != WATCHING), path
 
 
 def test_actions_need_their_own_permission(dock):

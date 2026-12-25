@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 test('pair, rotate, use all themes, open tabs and confirm controls', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -455,6 +455,62 @@ test('location denial keeps the configured city', async ({ page }) => {
   ).toContainText('Showing Bengaluru')
   await expect(by('Change weather location')).toContainText('Bengaluru')
   await expect(page.locator('.wxDays>div')).toHaveCount(5)
+})
+
+test('of two open pages only the one in use stores changes and reminds', async ({
+  page,
+  context,
+}) => {
+  await context.addInitScript(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key: string, value: string) {
+      const page = window as unknown as { writes?: number }
+      if (key === 'halo-settings') page.writes = (page.writes || 0) + 1
+      return set.call(this, key, value)
+    }
+  })
+  const by = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+  const stored = () => page.evaluate(() => localStorage.getItem('halo-settings'))
+  await page.goto('/')
+  await page.getByLabel('One-time code').fill('12345678')
+  await by(page, 'Pair display').click()
+  await expect.poll(stored, { timeout: 12000 }).toContain('"kept":true')
+  // On Android the browser tab and the Home Screen app share one storage.
+  const tab = await context.newPage()
+  await tab.goto('/')
+  await expect(by(tab, 'Mute')).toBeEnabled({ timeout: 12000 })
+  const writes = () => tab.evaluate(() => (window as unknown as { writes: number }).writes)
+  const before = await writes()
+  await page.bringToFront()
+  await by(page, 'Settings').click()
+  await page.locator('.option').filter({ hasText: 'Pulse' }).click()
+  await expect(tab.locator('.halo')).toHaveAttribute('data-theme', 'Pulse')
+  // Writing it back could undo something newer, and both pages would never come to rest.
+  await tab.waitForTimeout(500)
+  expect(await writes()).toBe(before)
+  // News from another page can be older than what this one has stored since.
+  await tab.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('halo-settings')!)
+    const newValue = JSON.stringify({ ...saved, theme: 'Daylight', hour24: true })
+    window.dispatchEvent(new StorageEvent('storage', { key: 'halo-settings', newValue }))
+  })
+  await tab.waitForTimeout(300)
+  await expect(tab.locator('.halo')).toHaveAttribute('data-theme', 'Pulse')
+
+  await tab.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    document.hasFocus = () => false
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('halo-settings')!)
+    const tasks = [{ id: 1, text: 'Call home', due: '2026-01-01T09:00', done: false }]
+    localStorage.setItem('halo-settings', JSON.stringify({ ...saved, tasks }))
+  })
+  // Time enough for the page in the background to tick the reminder off unseen.
+  await tab.waitForTimeout(2500)
+  await page.reload()
+  await expect(page.getByText('Reminder · Call home')).toBeVisible({ timeout: 12000 })
 })
 
 test('calendar days never prefill a reminder that is already due', async ({ page }) => {

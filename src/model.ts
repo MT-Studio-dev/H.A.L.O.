@@ -8,7 +8,7 @@ export const themes = {
   'AMOLED Black': ['#000000', '#f3f5f9', 'Pure black'],
 } as const
 export type Theme = keyof typeof themes
-export const profiles = ['Overview', 'Gaming', 'Developer', 'Focus', 'Standby'] as const
+export const profiles = ['Overview', 'Gaming', 'PCs', 'Developer', 'Focus', 'Standby'] as const
 export type Profile = (typeof profiles)[number]
 export const measures = [
   'cpu',
@@ -114,6 +114,7 @@ export type Settings = {
   end: number
   left: number
   shortcuts: string[] | null
+  kept: boolean
 }
 export const defaults: Settings = {
   weatherLocationFor: '',
@@ -142,6 +143,8 @@ export const defaults: Settings = {
   end: 0,
   left: 1500,
   shortcuts: null,
+  // Whether the PC knows this phone's look. A new or emptied storage says no.
+  kept: false,
 }
 export type Info = {
   version?: string
@@ -163,7 +166,9 @@ export type CalendarEvent = {
   start: string
   end: string
 }
+export type OtherPC = Partial<Record<Metric, number>> & { state: string; uptime?: number }
 export type Links = {
+  pcs?: Record<string, OtherPC>
   agenda?: { events: CalendarEvent[]; more: boolean; until: string; skipped?: number } | null
   services: Record<string, { ms: number; code: number; status?: string } | null>
   serviceHistory?: Record<string, ('up' | 'warn' | 'down')[]>
@@ -269,16 +274,28 @@ export function otherLinks(): string[] {
   }
 }
 export const message = (e: unknown) => (e instanceof Error ? e.message : 'Request failed')
+function readSettings(stored: string | null): Settings {
+  try {
+    const s: Settings = { ...defaults, ...JSON.parse(stored || '{}') }
+    // Another version may have had other profiles.
+    return profiles.includes(s.profile) ? s : { ...s, profile: defaults.profile }
+  } catch {
+    return defaults
+  }
+}
 export function useSettings() {
-  const [s, set] = useState<Settings>(() => {
+  // Only the page that made a change stores it. Two pages that also wrote back what they
+  // received could undo newer changes and go on correcting each other forever.
+  const [{ s, mine }, set] = useState(() => {
     try {
-      return { ...defaults, ...JSON.parse(localStorage.getItem('halo-settings') || '{}') }
+      return { s: readSettings(localStorage.getItem('halo-settings')), mine: true }
     } catch {
-      return defaults
+      return { s: defaults, mine: true }
     }
   })
   const [warning, warn] = useState('')
   useEffect(() => {
+    if (!mine) return
     try {
       localStorage.setItem('halo-settings', JSON.stringify(s))
       warn('')
@@ -286,7 +303,18 @@ export function useSettings() {
       warn('Storage full. Remove the wallpaper to save settings.')
     }
   }, [s])
-  return { s, update: (v: Partial<Settings>) => set((old) => ({ ...old, ...v })), warning }
+  useEffect(() => {
+    // On Android the browser tab and the Home Screen app share one storage.
+    const follow = (e: StorageEvent) => {
+      // The event can be older than the last change made here, so read what is stored now.
+      const now = e.key === 'halo-settings' && localStorage.getItem('halo-settings')
+      if (now) set({ s: readSettings(now), mine: false })
+    }
+    window.addEventListener('storage', follow)
+    return () => window.removeEventListener('storage', follow)
+  }, [])
+  const update = (v: Partial<Settings>) => set((old) => ({ s: { ...old.s, ...v }, mine: true }))
+  return { s, update, warning }
 }
 export function useLive(interval: number) {
   const [info, setInfo] = useState<Info | null>(null),
@@ -298,6 +326,9 @@ export function useLive(interval: number) {
   delay.current = interval
   const fresh = useRef(0)
   const touched = useRef(false)
+  // iOS can leave a Home Screen app marked as hidden after the phone was unlocked.
+  // Focus or a tap shows that somebody is looking at it.
+  const away = () => document.hidden && !document.hasFocus() && !touched.current
   useEffect(() => {
     let ws: WebSocket | undefined,
       disposed = false,
@@ -310,9 +341,6 @@ export function useLive(interval: number) {
       pulse = Date.now(),
       started = 0,
       attempt: AbortController | undefined
-    // iOS can leave a Home Screen app marked as hidden after the phone was unlocked.
-    // Focus or a tap shows that somebody is looking at it.
-    const away = () => document.hidden && !document.hasFocus() && !touched.current
     function retry() {
       if (disposed) return
       clearTimeout(timeout)
@@ -483,6 +511,7 @@ export function useLive(interval: number) {
     history,
     status,
     fresh,
+    away,
     refresh: () => {
       fresh.current = 0
       setStatus('connecting')

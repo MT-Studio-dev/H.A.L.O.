@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,8 +47,8 @@ def setup(tmp_path):
     shutil.copy(TOOLS / "Shortcuts.ps1", source)
     app, programs, startup = folders.values()
 
-    def run(action, answer=""):
-        return subprocess.run(
+    def start(action, patience=0):
+        return subprocess.Popen(
             [
                 "powershell.exe",
                 "-NoLogo",
@@ -63,17 +64,24 @@ def setup(tmp_path):
                 str(programs),
                 "-Startup",
                 str(startup),
+                "-Patience",
+                str(patience),
             ],
-            input=answer + "\n",
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=40,
-            check=False,
         )
+
+    def run(action, answer=""):
+        with start(action) as process:
+            out, err = process.communicate(answer + "\n", timeout=40)
+        return SimpleNamespace(returncode=process.returncode, stdout=out, stderr=err)
 
     link = "H.A.L.O. by MT Studio.lnk"
     return SimpleNamespace(
         run=run,
+        start=start,
         source=source / "HALO.exe",
         exe=app / "HALO.exe",
         menu=programs / link,
@@ -138,6 +146,21 @@ def test_running_copy_is_never_replaced_or_removed(setup):
     finally:
         process.kill()
         process.wait(10)
+
+
+def test_a_copy_that_is_still_closing_does_not_stop_the_update(setup):
+    """After Stop & quit, Windows can search a few more seconds for a PC that sleeps."""
+    setup.source.write_bytes(b"new")
+    setup.exe.parent.mkdir()
+    setup.exe.write_bytes(b"old")
+    with setup.exe.open("rb"):
+        process = setup.start("Install", patience=30)
+        assert "Waiting for H.A.L.O. to close" in process.stdout.readline()
+        time.sleep(1.5)
+        assert setup.exe.read_bytes() == b"old"
+    _, err = process.communicate("\n", timeout=40)
+    assert process.returncode == 0, err
+    assert setup.exe.read_bytes() == b"new"
 
 
 def test_failed_update_keeps_the_installed_copy(setup):

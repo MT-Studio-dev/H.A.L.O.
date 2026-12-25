@@ -1,4 +1,4 @@
-# H.A.L.O. · MT Studio · 0.3.0-dev.4
+# H.A.L.O. · MT Studio · 0.3.0-dev.5
 
 An iPhone-first desk display for a Windows PC. Android Chrome uses the same interface. Orbit is the default theme. The Windows app includes the built web client and runs in the signed-in user's session.
 
@@ -66,6 +66,8 @@ Match what the phone shows. The Windows app adds a hint when it can tell which s
 
 - **Moving to another link** requires a one-time setup on that phone. Open the new link using the steps above, including the certificate and code. Replace any old Home Screen shortcut. The browser keeps cookies, location permission and layout settings separately for each link. Existing pairings are preserved on the PC. Revoke an old device entry only after confirming the new pairing works.
 - **Automatic reconnect** follows address changes and moves between the networks you confirmed with **Connect** while **Remember this connection at startup** was checked. The first time you switch from the cable to Wi-Fi, choose the new adapter and press **Connect**. After that, H.A.L.O. moves by itself. It returns to the network you chose last as soon as that one is back. Pressing **Connect** while that box is clear forgets these networks. H.A.L.O. never starts on a network you did not confirm. The one exception is an address link on a network that Windows cannot identify, or one saved by an earlier version. H.A.L.O. recognizes such a link only by adapter and address, so press **Connect** once more to save the network as well. The agent checks every five seconds, starts afresh when the PC wakes, and tries again if Windows is not ready yet. The .local link stays the same everywhere. An address link belongs to one address. If Windows cannot identify the network, select the active adapter manually after an address change.
+- **A PC that goes to sleep cuts off every phone.** Check **Keep PC awake for the dock** to stop Windows from sleeping by itself while a phone shows the dock. It is off at first. On battery it ends at 30 %, or on a laptop with [Modern Standby](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest) five minutes after the sleep time set in Windows. The screen still turns off. Two minutes after the last phone was locked, left the dock or switched to **Standby**, the PC may sleep again.
+- **The lid and the power button still put the PC to sleep**, and no app can change that. To keep a laptop running with its lid closed, open **Control Panel → Power Options → Choose what closing the lid does** and select **Do nothing** where you want it. H.A.L.O. offers to open that page when you check the box. Give a closed laptop enough air.
 - For local-only startup, select **This PC only** and press **Connect**. For one launch you can pass `HALO.exe --ip 192.168.1.20 --adapter Ethernet` with your own address and adapter. H.A.L.O. advertises the stable name only while serving on that selected adapter.
 - Tap the PC name or **Offline** on the phone. The Devices panel shows the PC address, app version, pairing expiry and current display size. While offline it also offers the PC's other links. **Check connection** measures a single request and checks whether the latest PC reading is under six seconds old. **Reconnect now** retries the current address. The dock never queues commands while disconnected.
 - The Windows title bar shows the last active dock's orientation, viewport size, whether the main controls fit, and whether current weather is visible. The paired page sends these details to its own PC when visible. They stay in memory and disappear from the title after 75 seconds of inactivity.
@@ -95,24 +97,46 @@ The phone rounds coordinates to two decimal places before sending them to the PC
 ## Use the dock
 
 - Disable the phone's rotation lock. Rotate the stand to switch between the wide and upright layouts. The installed display uses the full available height and reserves safe areas.
-- The top right profile selector switches among **Overview**, **Gaming**, **Developer**, **Focus** and **Standby**. Tap anywhere on the standby clock to return. Select **Settings** to choose **Orbit**, **Pulse**, **Daylight**, **Ember** or **AMOLED Black**, a wallpaper, accent, night schedule, 24-hour clock, idle timer and slight clock movement.
-- Under **Settings → Dashboard**, edit the current orientation in Overview or Gaming. Hide a metric to free a space, widen another one, or add a new reading. Settings, shortcuts, macros and tasks are local to that phone and host address. Clearing site data removes them.
+- The top right profile selector switches among **Overview**, **Gaming**, **PCs**, **Developer**, **Focus** and **Standby**. **PCs** is listed once this PC watches another one. Tap anywhere on the standby clock to return. Select **Settings** to choose **Orbit**, **Pulse**, **Daylight**, **Ember** or **AMOLED Black**, a wallpaper, accent, night schedule, 24-hour clock, idle timer and slight clock movement.
+- Under **Settings → Dashboard**, edit the current orientation in Overview or Gaming. Hide a metric to free a space, widen another one, or add a new reading.
+- **The PC keeps each display's look**: its theme, widgets, macros, app shortcuts and display settings. A phone that lost its storage gets them back by itself. A newly paired phone, or the same phone under another link, is asked once whether it wants the saved layout of another display. Later you find the list under **Settings → Dashboard → Copy from another display**, together with the way back to your earlier layout, until you close the page. After copying, each display goes its own way. Tasks, wallpaper, weather location and PC links stay on the phone, and clearing site data removes them. The PC keeps the twelve newest looks, also after you revoke a display.
 - **Keep screen awake** requests a [screen wake lock](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API) while the display is visible. The OS can release it. Use comfortable brightness, good ventilation and standby during long sessions.
 - **Monitor** shows up to six minutes of history held in RAM. The default sample interval is two seconds. Tap a tile to see its graph. A dash means a reading is unavailable. After a connection loss the clock keeps running, readings are marked offline and commands are disabled. Reconnection does not replay old actions.
 - **Control** includes audio, media playback, brightness, approved apps, macros, sharing and power actions. Only supported displays accept brightness changes. Media title, artwork and playback position depend on the active Windows media session. A macro runs up to eight approved steps and stops at the first failure. Earlier steps are not undone.
-- **Tools** opens the workspace with a focus timer, local task calendar, reminders, service status and optional integrations. Reminders are foreground prompts. They do not sync to the phone's calendar. The Wi-Fi QR generator is under **Settings → Connections** and keeps entered credentials on the current screen.
-- **PCs & permissions** saves links to other HTTPS hosts. Each PC runs its own agent and pairs separately. For remote access, use an existing private VPN, select its supported IPv4 address in the agent and restrict inbound access to your own peers. H.A.L.O. does not set up or operate a VPN.
+- **Tools** opens the workspace with a focus timer, local task calendar, reminders, service status and optional integrations. Reminders are foreground prompts. One that came due while you were away appears when you return to the dock. They do not sync to the phone's calendar. The Wi-Fi QR generator is under **Settings → Connections** and keeps entered credentials on the current screen.
+- **PCs & permissions** saves links to the docks of other PCs. To control a PC, open its own dock and pair with it. To only see how your PCs are doing, use [one dock for all of them](#several-pcs-on-one-dock). For remote access, use an existing private VPN, select its supported IPv4 address in the agent and restrict inbound access to your own peers. H.A.L.O. does not set up or operate a VPN.
+
+## Several PCs on one dock
+
+One phone can show all your PCs. The PC that serves the phone asks the others, so the phone needs no further certificate or pairing. Another PC only ever learns the load, the temperatures and the uptime. Process names, media titles and files stay where they are, and nothing can be controlled this way.
+
+1. **On the PC you want to see**, select its Ethernet or Wi-Fi address, check **Remember this connection at startup** and press **Connect**. Let H.A.L.O. start when you sign in. Then choose **Other PCs → New code**.
+2. **On the PC that your phone uses**, choose **Other PCs**. Enter the link and the code of the other one within three minutes and press **Add PC**.
+3. **On the phone**, tap the profile name at the top right and choose **PCs**. If it is not listed, give the phone **Connected services** access with **Edit permissions**.
+
+The code consists of eight digits, which work once, and sixteen characters that stand for the certificate of that PC. H.A.L.O. checks the characters before it sends the digits, so there is no fingerprint to compare. A code for a phone does not work here, and this one does not work on a phone.
+
+| State | Meaning |
+| --- | --- |
+| Offline | The PC sleeps, H.A.L.O. is closed there, nobody has signed in yet, or the network is down. It returns by itself. |
+| Renew on Windows | The session ended after 90 days or was revoked on that PC. Under **Other PCs** select the PC, which fills in its link, and add it again with a new code. |
+| Check on Windows | Something with another certificate answers at this link. It got no data. That PC may have renewed its certificate, which happens once a year, or the address now belongs to another device. Add the PC again with a new code. |
+| No data | The phone lost the connection to its own PC, so it cannot know about the others. |
+
+- If the name of the other PC is not found although both run, the network does not pass such names on. [Some routers do that](#when-the-local-link-is-not-found). On the other PC clear **Stable phone link**, press **Connect** and use the address link it shows. Reserve that address in your router.
+- **Remove selected** also ends the session on the other PC. If that PC is off at the time, revoke the entry marked **Another PC** in its device list later.
+- Links, sessions and certificates of the other PCs are saved in **config.json**. If a PC cannot be added, **agent.log** in the data folder has the exact reason.
 
 ## Device access
 
-Every paired device can view PC metrics, process names and media metadata. Leave all boxes clear to create a monitoring-only display. The extra permissions apply when the code is issued.
+Every paired device can view PC metrics, process names and media metadata. It can also list the saved looks of your other displays with their names. Macros and app shortcuts are only shared between displays with **PC controls & apps**. Leave all boxes clear to create a monitoring-only display. The extra permissions apply when the code is issued.
 
 | Access | What the phone can do |
 | --- | --- |
 | PC controls & apps | Lock, adjust sound and brightness, switch outputs, control media and launch approved applications |
 | Sleep, restart & off | Request power changes after an extra confirmation that expires in 20 seconds |
 | Files, clipboard & screenshots | Send or read text, capture displays and exchange files |
-| Connected services | View weather and air quality, read configured integrations and trigger their approved controls |
+| Connected services | View weather, air quality and your other PCs, read configured integrations and trigger their approved controls |
 
 Share access only with a phone you trust. The clipboard and screenshots may include sensitive information. The app asks before copying PC text, replacing the clipboard, taking a screenshot or changing power. To revoke a phone, select its row on Windows and choose **Revoke selected**. To change access without a new code, open **Settings → PCs & permissions** on the phone and match the six-character device ID to the row in Windows. Select that row, choose **Edit permissions**, check the capabilities you want and press **Save permissions**. Changes apply to that pairing only. Clear all boxes for monitoring only. The dock refreshes its permissions on the next live update and cancels pending confirmations. The original expiry stays the same. Device sessions expire after 90 days. The agent keeps the most recent 1,000 action records in SQLite.
 
@@ -208,7 +232,7 @@ To enable another integration, quit the agent, edit **config.json** in that fold
 - The app discovers common Windows executables. Add absolute paths for missing launchers. A null value removes a built-in shortcut. The phone cannot pass command lines or choose arbitrary executables.
 - NVIDIA metrics use NVML. CPU temperatures, additional GPU readings and fan RPM can come from a local LibreHardwareMonitor-compatible JSON endpoint. Keep it local. For FPS, supply a compatible frame rate sensor or a telemetry exporter that refreshes a JSON file containing `{"fps": 120}` every few seconds. Data older than eight seconds is ignored. No game overlay is installed.
 - TCP latency is measured to the configured host and port. Use an endpoint that accepts connections. Service probes run every 15 seconds. GitHub uses repository stats and recent events. Weather sends the configured latitude and longitude to [Open-Meteo](https://open-meteo.com/). These remote integrations require internet.
-- Wake-on-LAN needs another awake agent on a network that can reach the target's broadcast address. A sleeping PC cannot wake itself using its own agent.
+- Wake-on-LAN needs another awake agent on a network that can reach the target's broadcast address. A sleeping PC cannot wake itself using its own agent. On the target also check **Only allow a magic packet to wake the computer** (Device Manager → network adapter → Power Management). Otherwise any request can wake it, for example from a PC that watches it.
 - OBS requires its WebSocket server. Home Assistant toggles configured lights, switches, fans and input booleans. MQTT subscribes to exact sensor topics and publishes fixed actions. Backend URLs and secrets never come from the phone. Use trusted endpoints and dedicated credentials.
 
 ## Build and verify from source

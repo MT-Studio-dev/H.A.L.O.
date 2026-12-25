@@ -280,6 +280,17 @@ def test_files(dock):
     assert client.get(API + "/download", params={"name": "demo.txt"}).content == b"OK"
 
 
+def test_the_longest_clipboard_text_fits_in_every_script(dock, monkeypatch):
+    store, client, _ = dock
+    pair(store, client, ["share"])
+    monkeypatch.setattr(windows, "clip", lambda text: text)
+    text = "\u0928" * 20000
+    body = json.dumps({"value": text}, ensure_ascii=False).encode()
+    headers = {"content-type": "application/json"}
+    reply = client.post(API + "/clipboard", content=body, headers=headers)
+    assert reply.status_code == 200 and reply.json()["text"] == text
+
+
 def test_pairing_codes_cannot_be_guessed(dock):
     """Eight digits are only safe because nobody gets enough attempts."""
     store, client, _ = dock
@@ -301,6 +312,98 @@ def test_pairing_codes_cannot_be_guessed(dock):
         results += [attempt(other, wrong) for _ in range(6)]
     assert results.count(401) == 24 and set(results[24:]) == {429}
     assert not store.devices()
+
+
+def test_a_look_outlives_its_pairing_and_hides_apps_from_monitors(dock):
+    store, client, _ = dock
+    assert client.get(API + "/layouts").status_code == 401
+    assert client.post(API + "/layout", json={}).status_code == 401
+    pair(store, client)
+    steps = [{"key": "launch", "value": "Notepad"}]
+    look = {
+        "theme": "Ember",
+        "night": "Orbit",
+        "automatic": False,
+        "from": "21:00",
+        "to": "07:00",
+        "accent": "",
+        "layouts": {"OverviewPortrait": [{"id": "cpu", "wide": True}]},
+        "hour24": True,
+        "awake": False,
+        "idle": 0,
+        "shift": True,
+        "refresh": 2,
+        "alert": 85,
+        "showWeather": True,
+        "fahrenheit": False,
+        "macros": [{"name": "Work", "steps": steps, "profile": "Focus"}],
+        "shortcuts": ["Notepad"],
+    }
+    plain = {k: v for k, v in look.items() if k not in ("macros", "shortcuts")}
+
+    def save(**changes):
+        return client.post(API + "/layout", json={**look, **changes}).status_code
+
+    assert save(theme="Orbit") == save() == 200
+    (own,) = client.get(API + "/layouts").json()
+    assert own["own"] and own["name"] == "Test" and own["look"] == look
+    assert abs(own["saved"] - time.time() * 1000) < 5000
+    # Nothing that could break the list for the other displays gets into it.
+    deep = json.loads("[" * 900 + "]" * 900)
+    for bad in (
+        {"theme": deep},
+        {"layouts": {"x": deep}},
+        {"place": "here"},
+        {"macros": [{**look["macros"][0], "steps": [{"key": "lock", "value": 1}]}]},
+        {"shortcuts": ["x" * 20000]},
+    ):
+        assert save(**bad) in (413, 422), bad
+    # Refusing costs time that other phones need, so keep it short and count it as well.
+    headers = {"content-type": "application/json"}
+    for body in (
+        '{"theme":' + "[" * 9000 + "]" * 9000 + "}",
+        json.dumps({"macros": [{}] * 4000}),
+        "",
+    ):
+        refused = client.post(API + "/layout", content=body, headers=headers)
+        assert refused.status_code == 422 and len(refused.content) < 100
+    assert client.post(API + "/display", json={"x": "y" * 20000}).status_code == 413
+    assert client.get(API + "/layouts").json() == [own]
+    assert {save(place="here") for _ in range(25)} == {422, 429}
+    # The same phone pairs again, for example under the other link.
+    store.revoke(store.devices()[0]["id"])
+    pair(store, client, [])
+    (old,) = client.get(API + "/layouts").json()
+    assert not old["own"] and old["look"] == plain
+    # A display with few rights cannot slip a macro to one that has more, nor empty its list.
+    assert save(theme="Pulse") == 200
+    phone = {"id": "phone", "grants": list(GRANTS)}
+    assert store.looks(phone)[0]["look"] == {**plain, "theme": "Pulse"}
+    # Old looks make room for new ones.
+    for number in range(15):
+        store.save_look({"id": str(number), "name": f"Phone {number}"}, "{}")
+    names = [row["name"] for row in client.get(API + "/layouts").json()]
+    assert names == [f"Phone {number}" for number in range(14, 2, -1)]
+
+
+def test_a_phone_in_standby_lets_the_pc_sleep(dock):
+    store, client, _ = dock
+    pair(store, client, [])
+    live = client.app.state.live
+
+    def seen():
+        live.phone_seen = 0.0
+        end = time.monotonic() + 3
+        while not live.phone_seen and time.monotonic() < end:
+            time.sleep(0.02)
+        return live.phone_seen > 0
+
+    with client.websocket_connect(WS_URL):
+        assert seen()
+        for resting in (True, False):
+            body = {"standby": resting}
+            assert client.post(API + "/standby", json=body).status_code == 200
+            assert seen() == (not resting)
 
 
 def test_expiry_rate_and_sensors(tmp_path, monkeypatch):

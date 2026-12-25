@@ -118,11 +118,14 @@ def test_iphone_browsers_that_cannot_install_it_are_sent_to_safari(tmp_path):
                 )
                 assert page.headers["content-type"].startswith("text/plain")
                 assert "open it in Safari" in page.text
-                assert download.wrong_browser and not download.reached
+                assert time.monotonic() - download.wrong_browser < 5
+                assert not download.reached
             for browser in ("Version/26.2 Mobile/15E148 Safari/604.1", "Chrome/159"):
                 download.reached = False
                 file = phone.get(download.url, headers={"User-Agent": iphone + browser})
-                assert file.content == ca.read_bytes() and download.reached
+                assert file.content == ca.read_bytes()
+                # The main window compares this with the visits of phones.
+                assert time.monotonic() - download.reached < 5
     finally:
         download.close()
 

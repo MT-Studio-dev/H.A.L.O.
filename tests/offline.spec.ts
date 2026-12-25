@@ -274,6 +274,84 @@ test.describe(() => {
     await expect(mute).toBeEnabled({ timeout: 4000 })
   })
 
+  test('a reminder waits until somebody can see it', async ({ page }, testInfo) => {
+    let reachable = true
+    await page.route('**/api/v1/status', (route) => (reachable ? route.continue() : route.abort()))
+    await page.goto('/')
+    await page.getByLabel('One-time code').fill('12345678')
+    await page.getByRole('button', { name: 'Pair display' }).click()
+    const by = (name: string) => page.getByRole('button', { name, exact: true })
+    await expect(by('Mute')).toBeEnabled({ timeout: 12000 })
+    const due = (text: string, others = {}, tell = true) =>
+      page.evaluate(
+        ([text, others, tell]) => {
+          const saved = JSON.parse(localStorage.getItem('halo-settings')!)
+          const tasks = [{ id: 1, text, due: '2026-01-01T09:00', done: false }]
+          const next = { ...saved, ...(others as object), tasks }
+          localStorage.setItem('halo-settings', JSON.stringify(next))
+          if (tell) window.dispatchEvent(new StorageEvent('storage', { key: 'halo-settings' }))
+        },
+        [text, others, tell] as const,
+      )
+    // Whether the end of a focus session and the reminder are still to come.
+    const waiting = () =>
+      page.evaluate(() => {
+        const { end, tasks } = JSON.parse(localStorage.getItem('halo-settings')!)
+        return [end > 0, !tasks[0].notified]
+      })
+    const note = page.locator('.toast')
+
+    // A question covers everything else on the screen.
+    await by('Control').click()
+    await by('Sleep').click()
+    await expect(by('Cancel')).toBeVisible()
+    await due('Stretch')
+    await page.waitForTimeout(2500)
+    expect(await waiting()).toEqual([false, true])
+    await by('Cancel').click()
+    await expect(note).toHaveText('Reminder · Stretch')
+    await expect(note).toHaveCount(0)
+
+    // A long panel shows it at its lower edge instead of below everything else.
+    await page.locator('.host').click()
+    await due('Stand up')
+    const panel = page.getByRole('dialog')
+    await expect(panel.getByText('Reminder · Stand up')).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath('panel.png') })
+    await by('Close').click()
+
+    // The dock is open and the PC goes to sleep. The note about that shares the place.
+    reachable = false
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+    await expect(note).toContainText('Reconnecting')
+    await due('Call home')
+    await expect(note).toHaveText('Reminder · Call home')
+    await expect(note).toContainText('Reconnecting')
+
+    // The saved page opens while the PC is still asleep. Later both appear in turn.
+    await due('Water plants', { end: 1 }, false)
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'PC offline' })).toBeVisible({ timeout: 12000 })
+    await page.waitForTimeout(2500)
+    expect(await waiting()).toEqual([true, true])
+    const shown = page.evaluate(
+      () =>
+        new Promise<string[]>((done) => {
+          const texts = ['']
+          const look = () => {
+            const text = document.querySelector('.toast')?.textContent || ''
+            if (text !== texts.at(-1)) texts.push(text)
+            if (text.startsWith('Reminder')) done(texts)
+          }
+          const all = { childList: true, characterData: true, subtree: true }
+          new MutationObserver(look).observe(document.body, all)
+        }),
+    )
+    reachable = true
+    // Neither may take the place of the other.
+    expect(await shown).toEqual(['', 'Focus session complete', '', 'Reminder · Water plants'])
+  })
+
   test('an unpaired page asks for a code without asking the PC every second', async ({ page }) => {
     let tries = 0
     page.on('request', (r) => {

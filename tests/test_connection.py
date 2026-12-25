@@ -1,5 +1,6 @@
 """Exercise desk network changes without touching any real adapter or Windows action."""
 
+import ctypes
 import gc
 import json
 import socket
@@ -28,7 +29,7 @@ from agent.host import (
     remember_connection,
     saved_connection,
 )
-from agent.store import Store
+from agent.store import WATCH, Store
 
 LOCAL_ONLY = (LOCAL, "127.0.0.1")
 IP = "192.168.20.5"
@@ -43,10 +44,10 @@ def double(**values):
     return Mock(
         **{
             "started": True,
-            "arrived": 0.0,
             "trouble": lambda: None,
             "shown": "test",
-            "visited": set(),
+            "visits": dict,
+            "config.app.state.live.phone_seen": float("-inf"),
             # One open listening socket, as asyncio reports it.
             "servers": [SimpleNamespace(sockets=[Mock(fileno=lambda: 7)])],
             **values,
@@ -129,17 +130,6 @@ def test_remember_is_opt_in_and_validated(tmp_path):
         assert saved_connection(tmp_path) == LOCAL_ONLY
 
 
-@pytest.fixture(scope="module")
-def tk_app():
-    # Tk expects one interpreter on the UI thread. Give each test its own window.
-    app = desktop.tk.Tk()
-    app.withdraw()
-    yield app
-    app.destroy()
-    del app
-    gc.collect()
-
-
 def test_workspace_editor_add_remove_cancel_and_save(tmp_path, tk_app):
     panel = SimpleNamespace(root=tk_app, store=Store(tmp_path), server=None)
     editor = desktop.ServiceEditor(panel)
@@ -182,7 +172,7 @@ def test_phone_setup_dialog_switches_links_and_stops_on_close(tmp_path, tk_app):
         ip=ip,
         store=Store(tmp_path),
         ca=certificates(tmp_path, phone_name(tmp_path))[0],
-        phone_reached=False,
+        phone_reached=0.0,
         firewall_problem=lambda: "",
     )
     dialog = desktop.PhoneSetup(panel)
@@ -367,7 +357,7 @@ def test_port_conflict_recovers_pairing_on_same_adapter(tmp_path, monkeypatch, t
     monkeypatch.setattr(
         desktop, "port_in_use", lambda ip: port_in_use("127.0.0.1", port)
     )
-    blocked = Mock(started=False)
+    blocked = double(started=False)
     ready = double()
     quit_server = threading.Event()
     ready.run = lambda: quit_server.wait(5)
@@ -601,18 +591,21 @@ def test_panel_names_the_step_that_failed(phone_panel, firewall):
     firewall.state = "open"
     assert shown() == normal
     # Address lookup. The phone downloaded the certificate from the numeric address.
-    panel.phone_reached = True
+    panel.phone_reached = 50.0
     text, fix = shown()
     assert all(x in text for x in ("Safari", "Local Network", "Nearby devices"))
     assert "clear Stable phone link" in text and not fix
     # Another phone that uses the address says nothing about lookups.
-    server.visited.add(IP)
+    visits = {IP: 60.0}
+    server.visits = lambda: visits
+    assert shown()[0] == text
+    # Nor does the first phone, which has been using this link for a while.
+    visits[server.shown] = 40.0
     assert shown()[0] == text
     firewall.state = "blocked"
     assert "is blocking this copy" in shown()[0]
     # Certificate. Arriving by name proves that the lookup and the firewall are fine.
-    server.visited.add(server.shown)
-    server.arrived = time.monotonic()
+    visits[server.shown] = 70.0
     assert shown() == normal
     for trouble, expected in (
         ("refused", "does not trust its certificate"),
@@ -645,13 +638,23 @@ def test_the_qr_returns_when_the_name_is_announced_after_all(phone_panel):
 
 
 def test_a_visit_only_excuses_the_firewall_reading_it_met(phone_panel, firewall):
-    panel, server = phone_panel, phone_panel.server
+    panel, visits = phone_panel, {}
+    panel.server.visits = lambda: visits
     firewall.state = "missing"
-    panel.tick()
-    assert panel.fixbtn.winfo_manager()
-    server.arrived = time.monotonic()
-    panel.tick()
-    assert not panel.fixbtn.winfo_manager()
+
+    def warned():
+        panel.tick()
+        assert not panel.tick_error
+        return bool(panel.fixbtn.winfo_manager())
+
+    assert warned()
+    visits["test"] = 5.0
+    assert not warned()
+    # That was another PC, as its first question shows. It says nothing about phones.
+    visits.clear()
+    assert warned()
+    visits["test"] = 6.0
+    assert not warned()
     firewall.state = "blocked"
     panel.tick()
     assert "is blocking" in panel.help.cget("text") and panel.fixbtn.winfo_manager()
@@ -872,6 +875,120 @@ def test_sleep_is_measured_and_not_guessed():
     before = desktop.slept()
     time.sleep(0.3)
     assert abs(desktop.slept() - before) < 0.2
+
+
+def test_the_pc_stays_awake_only_while_a_phone_shows_the_dock(desk, monkeypatch):
+    held = []
+    monkeypatch.setattr(desktop, "hold_awake", held.append)
+    monkeypatch.setattr(desktop.psutil, "sensors_battery", lambda: None)
+    remember_connection(desk.store.folder, *ETH, KEY)
+    panel = desk.build()
+    live = panel.server.config.app.state.live
+    live.values = {}
+
+    def seen(seconds):
+        panel.phone_seen = live.phone_seen = time.monotonic() - seconds
+        panel.tick()
+        return held[-1]
+
+    # Off until the user wants it.
+    assert seen(0) is False
+    panel.stay.set(True)
+    panel.save_stay()
+    assert Store(desk.store.folder).cfg["stay_awake"] is True
+    assert seen(0) and seen(60) and not seen(121)
+    # Windows forgets the request when somebody closes the lid, so keep asking.
+    assert seen(0)
+    held.clear()
+    panel.tick()
+    assert held == [True]
+    # A new server has not met the phone yet. That is no reason to fall asleep.
+    desk.asleep += 60
+    panel.tick()
+    live = panel.server.config.app.state.live
+    live.values = {}
+    panel.tick()
+    assert len(desk.starts) == 2 and held[-1] is True
+    # A battery is not drained. A plug that is loose for a moment changes nothing.
+    live.values = {"plugged": False, "battery": 30}
+    assert seen(0)
+    live.values = {"plugged": False, "battery": 29}
+    live.phone_seen = time.monotonic()
+    panel.tick()
+    assert held[-1] is True
+    panel.phone_seen -= 121
+    panel.tick()
+    assert held[-1] is False
+    live.values = {"plugged": True, "battery": 29}
+    assert seen(0)
+    # Without a network there is no server to ask.
+    desk.move([], {})
+    panel.phone_seen -= 121
+    panel.tick()
+    assert panel.server is None and held[-1] is False and not panel.tick_error
+
+
+def test_the_stay_awake_box_explains_the_lid_of_a_laptop(desk, monkeypatch):
+    asked, opened = [], []
+    battery = []
+    monkeypatch.setattr(desktop.psutil, "sensors_battery", lambda: battery)
+    monkeypatch.setattr(
+        desktop.messagebox,
+        "askyesno",
+        lambda _title, text, **_: asked.append(text) or len(asked) > 1,
+    )
+    monkeypatch.setattr(
+        desktop.os, "startfile", lambda *a, **k: opened.append((a, k)), raising=False
+    )
+    panel = desk.build()
+
+    def choose(on):
+        panel.stay.set(on)
+        panel.save_stay()
+
+    choose(True)
+    assert not asked  # A desktop PC has no lid.
+    battery.append("battery")
+    choose(False)
+    assert not asked
+    choose(True)
+    assert "Closing the lid" in asked[0] and not opened
+    choose(True)
+    assert opened == [(("control.exe",), {"arguments": desktop.LID})]
+    # A locked file changes nothing.
+    monkeypatch.setattr(
+        desk.store, "update_settings", Mock(side_effect=PermissionError)
+    )
+    monkeypatch.setattr(desktop.messagebox, "showerror", lambda *_a, **_k: None)
+    choose(False)
+    assert panel.stay.get() is True and len(asked) == 2
+
+
+def test_a_paired_pc_is_listed_and_cannot_get_permissions(desk, monkeypatch):
+    remember_connection(desk.store.folder, *ETH, KEY)
+    panel = desk.build()
+    told = []
+    monkeypatch.setattr(
+        desktop.messagebox, "showinfo", lambda _title, text, **_: told.append(text)
+    )
+    code = desk.store.issue(WATCH)
+    panel.tick()
+    # These digits are of no use on a phone.
+    assert code[:4] not in panel.code.cget("text")
+    assert "Other PCs" in panel.expiry.cget("text")
+    assert desk.store.redeem(code, "Desk", True)
+    panel.tick()
+    assert "Desk  ·  Another PC" in panel.devices.get(0)
+    panel.devices.selection_set(0)
+    assert panel.edit_permissions() is None and "another PC" in told[0]
+
+
+def test_windows_gets_and_loses_the_request_to_stay_awake():
+    current = ctypes.windll.kernel32.SetThreadExecutionState
+    desktop.hold_awake(True)
+    assert current(0x80000001) & 0xFFFFFFFF == 0x80000001
+    desktop.hold_awake(False)
+    assert current(0x80000000) & 0xFFFFFFFF == 0x80000000
 
 
 def test_panel_moves_between_confirmed_networks_by_itself(desk):

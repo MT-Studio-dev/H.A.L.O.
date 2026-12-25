@@ -192,7 +192,8 @@ def certificates(folder, address):
             .issuer_name(issuer)
             .public_key(public)
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - dt.timedelta(minutes=10))
+            # The clock of a phone or another PC can be hours behind this one.
+            .not_valid_before(now - dt.timedelta(days=1))
             .not_valid_after(now + dt.timedelta(days=366 if root else 365))
             .add_extension(
                 x509.BasicConstraints(ca=root, path_length=0 if root else None),

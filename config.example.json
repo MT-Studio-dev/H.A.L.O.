@@ -1,5 +1,6 @@
 {
   "name": "",
+  "stay_awake": false,
   "apps": {},
   "services": {},
   "calendar_file": "",

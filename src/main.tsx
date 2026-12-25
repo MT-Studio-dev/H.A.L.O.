@@ -37,6 +37,7 @@ import {
 } from './ui'
 import { Apps, Control, Macros, MonitorPage, Sharing } from './controls'
 import { useForecast, WeatherLine, WeatherPanel } from './weather'
+import { Looks, useSavedLook } from './look'
 import { Devices, LayoutEditor, Network, Options, Workspace } from './options'
 import './style.css'
 
@@ -145,7 +146,7 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
 
 function App() {
   const { s, update, warning } = useSettings()
-  const { status, info, data, history, fresh, refresh, updateAudio } = useLive(s.refresh)
+  const { status, info, data, history, fresh, away, refresh, updateAudio } = useLive(s.refresh)
   const [now, tick] = useState(new Date()),
     [page, setPage] = useState<Page>('Dock'),
     [panel, open] = useState<Panel>(null)
@@ -181,6 +182,8 @@ function App() {
     previous = useRef<Profile>('Overview')
   const live = status === 'live'
   const forecast = useForecast(info, s, live, now, update)
+  const standing = (s.profile === 'Standby' || idle) && page === 'Dock'
+  useSavedLook(s, update, live, standing, () => open((current) => current || 'Saved layouts'))
   const slot = timeOf(now),
     night =
       s.automatic && (s.from < s.to ? slot >= s.from && slot < s.to : slot >= s.from || slot < s.to)
@@ -191,9 +194,17 @@ function App() {
     ...(s.accent && !night ? { '--accent': s.accent } : {}),
     ...(s.wallpaper ? { '--photo': 'url(' + s.wallpaper + ')' } : {}),
   } as CSSProperties
-  const standing = (s.profile === 'Standby' || idle) && page === 'Dock'
   const showReport = live && page === 'Dock' && !standing
   const weatherReady = !!forecast.current
+  useEffect(() => {
+    if (!live) return
+    // A phone that only shows the clock lets the PC go to sleep. Told again every minute,
+    // because after one lost report the PC would stay awake all night.
+    const report = () => void request('/standby', { standby: standing }).catch(() => {})
+    report()
+    const again = setInterval(report, 60000)
+    return () => clearInterval(again)
+  }, [live, standing])
   useEffect(() => {
     if (!showReport) return
     let pending = 0
@@ -275,9 +286,13 @@ function App() {
       Date.now() - lastActivity.current > 60000 * s.idle
     )
       setIdle(true)
+    // Tick these off only where somebody can see them: not on a page in the background, before
+    // the dock is open, behind a question or together with another message.
+    if (away() || !info || confirmation || toast) return
     if (s.end && s.end <= Date.now()) {
       update({ end: 0, left: s.focus * 60 })
       notice('Focus session complete')
+      return
     }
     const due = s.tasks.filter(
       (t) => !t.notified && !t.done && t.due && new Date(t.due).getTime() <= Date.now(),
@@ -410,6 +425,8 @@ function App() {
       <Macros />
     ) : panel === 'Layout' ? (
       <LayoutEditor />
+    ) : panel === 'Saved layouts' ? (
+      <Looks />
     ) : panel === 'Network' ? (
       <Network />
     ) : panel === 'Devices' ? (
@@ -567,7 +584,7 @@ function App() {
           {toast || warning}
         </div>
       )}
-      {!live && data && !standing && (
+      {!live && data && !standing && !toast && (
         <div className="toast offline">
           Last reading {new Date(data.time).toLocaleTimeString()} · Reconnecting
         </div>

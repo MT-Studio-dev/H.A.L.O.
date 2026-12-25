@@ -6,7 +6,7 @@ import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
-from agent import telemetry, weather, windows
+from agent import pcs, telemetry, weather, windows
 from agent.devices import Broker, Home
 from agent.host import Store, create_server
 
@@ -48,6 +48,7 @@ if __name__ == "__main__":
                 "Dock health": "http://127.0.0.1:18765/",
                 "Protected demo": "http://127.0.0.1:18765/api/v1/status",
             },
+            pcs={"Render box": {}, "Laptop": {}, "Attic server": {}},
             weather=[12.97, 77.59],
             weather_name="Bengaluru",
             weather_region="Karnataka, India",
@@ -99,6 +100,24 @@ if __name__ == "__main__":
         windows.media_control = media_control
         windows.now_playing = sample_song
 
+        states = {
+            "Render box": {
+                "state": "Live",
+                "cpu": 100,
+                "gpu": 99.6,
+                "ram": 100,
+                "gpuTemp": 104,
+                "uptime": 445000,
+            },
+            "Laptop": {"state": "Offline"},
+            "Attic server": {"state": "Renew"},
+        }
+
+        async def demo_pc(target, name, pc, period):
+            target[name] = states[name]
+
+        pcs.follow = demo_pc
+
         def start_demo(broker):
             broker.state("Connected")
             broker.receive("demo/room", b'{"temp":23.5}')
@@ -119,7 +138,7 @@ if __name__ == "__main__":
         Home.watch = demo_home
         Home.toggle = demo_toggle
 
-        def redeem(code, name):
+        def redeem(code, name, pc=False):
             if code == "12345678":
                 return store.add(name, ["control", "power", "integrations"])
 
@@ -150,5 +169,13 @@ if __name__ == "__main__":
             return current
 
         store.device = device
+        # All tests share this store. Offer a saved layout only within one test.
+        looks = store.looks
+        store.looks = lambda device: [
+            look
+            for look in looks(device)
+            if look["name"].startswith("Look")
+            and look["name"][:12] == device["name"][:12]
+        ]
         server, _, _ = create_server(store, "127.0.0.1", 18765)
         server.run()

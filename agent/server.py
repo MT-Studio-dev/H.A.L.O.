@@ -6,6 +6,7 @@ import secrets
 import time
 from collections import deque
 from contextlib import asynccontextmanager
+from typing import Literal
 from urllib.parse import unquote
 
 import httpx
@@ -20,12 +21,13 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import VERSION, weather, windows
 from .frameview import FrameView
 from .integrations import Integrations
-from .store import ROOT, SESSION_SECONDS
+from .pcs import READINGS
+from .store import ROOT, SESSION_SECONDS, WATCH
 from .telemetry import Monitor, safe
 
 API = "/api/v1"
@@ -44,6 +46,8 @@ CONTROL = {
 }
 LINKS = {"home", "wake", "obs", "mqtt"}
 MAX_FILE = 32 * 1024 * 1024
+# Large bodies take long to check, and meanwhile no phone gets readings.
+LIMITS = {API + "/upload": MAX_FILE, API + "/clipboard": 90000}
 log = logging.getLogger(__name__)
 diary = logging.getLogger("agent.connection")
 
@@ -51,18 +55,63 @@ diary = logging.getLogger("agent.connection")
 class Pair(BaseModel):
     code: str = Field(pattern="^[0-9]{8}$")
     name: str = Field(min_length=1, max_length=40)
+    pc: bool = False
 
 
-class Display(BaseModel):
+class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Display(Strict):
     width: int = Field(ge=1, le=32768)
     height: int = Field(ge=1, le=32768)
     fits: bool
     weather: bool
 
 
-class Action(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class Standby(Strict):
+    standby: bool
+
+
+class Widget(Strict):
+    id: str = Field(max_length=20)
+    wide: bool
+
+
+class Step(Strict):
+    key: Literal["launch", "output", "volume", "mute"]
+    value: bool | int | str
+
+
+class Macro(Strict):
+    name: str = Field(max_length=28)
+    steps: list[Step] = Field(max_length=8)
+    profile: str = Field(max_length=20)
+
+
+class Look(Strict):
+    """How a display is set up. The page checks each value again before it uses one."""
+
+    theme: str = Field(max_length=20)
+    night: str = Field(max_length=20)
+    automatic: bool
+    start: str = Field(alias="from", max_length=5)
+    end: str = Field(alias="to", max_length=5)
+    accent: str = Field(max_length=7)
+    layouts: dict[str, list[Widget]]
+    hour24: bool
+    awake: bool
+    idle: int
+    shift: bool
+    refresh: int
+    alert: int
+    showWeather: bool
+    fahrenheit: bool
+    macros: list[Macro]
+    shortcuts: list[str] | None
+
+
+class Action(Strict):
     value: bool | int | str | None = None
     confirm: str = Field(default="", max_length=128)
 
@@ -187,6 +236,9 @@ class Live:
         self.media = None
         self.audio = {}
         self.displays = {}
+        self.phone_seen = float("-inf")  # When a phone last showed the dock.
+        self.resting = set()  # Phones that only show the standby clock.
+        self.watchers = set()  # Addresses of other PCs, which are not phones.
 
     async def scan_details(self):
         # Keep slow drive and process lookups off the two-second sampling loop.
@@ -284,7 +336,7 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
             if h.get("origin") != here or h.get("x-halo") != "dock":
                 return Response(status_code=403)
             size = h.get("content-length", "")
-            limit = MAX_FILE if request.url.path == API + "/upload" else 90000
+            limit = LIMITS.get(request.url.path, 20000)
             if not size.isdigit() or int(size) > limit or h.get("transfer-encoding"):
                 return Response(status_code=413)
         response = await call_next(request)
@@ -301,9 +353,15 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
         )
         return response
 
-    def require(request: Request):
+    def session(request: Request):
         device = store.device(request.cookies.get(cookie))
         check(device, "Pair this device again", 401)
+        return device
+
+    anyone = Depends(session)
+
+    def require(device=anyone):
+        check(device["grants"] != WATCH, "Another PC may only watch this one", 403)
         return device
 
     def permission(device, grant):
@@ -321,7 +379,7 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
             429,
         )
         check(body.name.strip(), "Enter a device name")
-        token = store.redeem(body.code, body.name.strip())
+        token = store.redeem(body.code, body.name.strip(), body.pc)
         check(token, "Incorrect or expired code", 401)
         response.set_cookie(
             cookie,
@@ -331,12 +389,23 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
             samesite="strict",
             max_age=SESSION_SECONDS,
         )
-        return {"ok": True}
+        return {"ok": True, "host": live.monitor.host}
 
     paired = Depends(require)
 
+    def watcher(request: Request):
+        # It keeps asking after its session has ended, so remember it in any case.
+        live.watchers.add(request.client.host)
+        return session(request)
+
+    @app.get(API + "/summary", dependencies=[Depends(watcher)])
+    def summary():
+        """All that another PC may show of this one. No process, app or media names."""
+        fresh()
+        return {key: live.values.get(key) for key in READINGS}
+
     @app.post(API + "/forget")
-    def forget(response: Response, device=paired):
+    def forget(response: Response, device=anyone):
         store.revoke(device["id"])
         response.delete_cookie(cookie, secure=secure, httponly=True, samesite="strict")
         return {"ok": True}
@@ -410,6 +479,38 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
         live.displays[device["id"]] = (screen, time.monotonic())
         return {"ok": True}
 
+    @app.post(API + "/standby")
+    def rest(state: Standby, device=paired):
+        """A phone that only shows the clock does not need the PC."""
+        if state.standby:
+            live.resting.add(device["id"])
+        else:
+            live.resting.discard(device["id"])
+        return {"ok": True}
+
+    async def content(request: Request):
+        return await request.body()
+
+    unchecked = Depends(content)
+
+    @app.post(API + "/layout")
+    def save_layout(device=paired, body=unchecked):
+        check(store.rate("layout:" + device["id"], 30, 60), "Try again shortly", 429)
+        try:
+            look = Look.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, "Invalid layout")
+        # Another phone could copy these and has more rights. Leave them out instead of
+        # emptying them, so that copying this look does not wipe the ones of that phone.
+        hidden = None if "control" in device["grants"] else {"macros", "shortcuts"}
+        text = look.model_dump_json(by_alias=True, exclude=hidden)
+        store.save_look(device, text)
+        return {"ok": True}
+
+    @app.get(API + "/layouts")
+    def layouts(device=paired):
+        return store.looks(device)
+
     @app.get(API + "/metrics")
     async def metrics(device=paired):
         fresh()
@@ -423,9 +524,15 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
         if not here or ws.headers.get("origin") != here or not device:
             await ws.close(code=4401)
             return
+        if device["grants"] == WATCH:
+            await ws.close(code=4403)
+            return
         await ws.accept()
         sent, began, name = 0, time.monotonic(), device["id"][-6:].upper()
         diary.info("Dock %s connected through %s", name, here)
+        # A browser on this PC is not a phone. Tailscale passes phones on from this PC.
+        address = ws.client.host
+        phone = address != ws.scope["server"][0] or secure and address == "127.0.0.1"
         try:
             while True:
                 device = store.device(token)
@@ -437,6 +544,8 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
                     data["grants"] = device["grants"]
                     sent = live.stamp
                     await asyncio.wait_for(ws.send_json(data), 4)
+                    if phone and device["id"] not in live.resting:
+                        live.phone_seen = time.monotonic()
                 async with live.event:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(live.event.wait(), 3)

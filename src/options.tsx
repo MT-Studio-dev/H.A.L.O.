@@ -578,8 +578,8 @@ export function Devices() {
       </small>
       <h3>Other PCs</h3>
       <small>
-        Pair each PC separately. Open the saved link to switch to another PC on the LAN or private
-        VPN.
+        To control another PC, open its own dock, pair with it and save the link here. To watch
+        several PCs on this dock, choose Other PCs in H.A.L.O. on Windows.
       </small>
       {s.hosts.map((h, i) => (
         <div className="line" key={i}>
@@ -831,6 +831,7 @@ export function Options({ wake }: { wake: string }) {
         ) : (
           <small>Choose Overview or Gaming to edit performance widgets.</small>
         )}
+        <button onClick={() => open('Saved layouts')}>Copy from another display</button>
         <label>
           Display updates
           <select value={s.refresh} onChange={(e) => update({ refresh: +e.target.value })}>

@@ -8,6 +8,7 @@ import struct
 import threading
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -26,6 +27,13 @@ def test_loopback_tls(tmp_path):
     store = Store(tmp_path)
     ip = "127.0.0.1"
     ca, leaf, key = certificates(tmp_path, ip)
+    # The clock of the phone may be hours behind.
+    earlier = datetime.now(UTC) - timedelta(hours=20)
+    for certificate in (
+        x509.load_der_x509_certificate(ca.read_bytes()),
+        x509.load_pem_x509_certificate(leaf.read_bytes()),
+    ):
+        assert certificate.not_valid_before_utc < earlier
     client_context = ssl.create_default_context(cadata=ca.read_bytes())
     with socket.socket() as sock:
         sock.bind((ip, 0))
@@ -45,7 +53,7 @@ def test_loopback_tls(tmp_path):
         )
         worker.start()
         try:
-            for _ in range(100):
+            for _ in range(400):
                 if server.started:
                     break
                 time.sleep(0.05)
@@ -233,7 +241,7 @@ def test_server_notices_how_far_a_phone_gets(links):
         # A browser on this PC never passes the firewall, so it proves nothing.
         visit(server, trusted, links.ip, source=links.ip)
         time.sleep(0.3)
-        assert not server.arrived and not server.phones and not server.trouble()
+        assert not server.visits() and not server.phones and not server.trouble()
         for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
             server.phones.clear()
             stranger.maximum_version = version
@@ -241,7 +249,7 @@ def test_server_notices_how_far_a_phone_gets(links):
                 visit(server, stranger, links.ip)
             until(server.trouble)
             assert server.trouble() == ("refused", links.ip)
-        assert server.arrived and server.visited == {links.ip}
+        assert time.monotonic() - server.visits()[links.ip] < 5
         # Seen on a real phone: Chrome refuses, then goes on past the warning every time.
         visit(server, careless, links.ip)
         until(lambda: server.trouble() == ("bypassed", links.ip))
@@ -268,6 +276,50 @@ def test_server_notices_how_far_a_phone_gets(links):
         assert server.trouble() == ("unfinished", links.ip)
         android.cut += 11
         assert not server.trouble()
+
+
+def test_visits_of_another_pc_say_nothing_about_phones(links):
+    """Otherwise a PC that is watched would hide its advice for setting up a phone."""
+    server, trusted = links(stable=False), links.trust(links.ip)
+    link, pc = f"https://{links.ip}:{links.port}", "127.0.0.8"
+    with running(server):
+        visit(server, trusted, links.ip)
+        until(server.visits)
+        phone = server.visits()
+        time.sleep(0.05)
+        # A PC that adds this one connects before it says what it is.
+        visit(server, trusted, links.ip, source=pc)
+        until(lambda: len(server.phones) == 2)
+        assert server.visits()[links.ip] > phone[links.ip]
+        # Its session may have ended long ago. It keeps asking all the same.
+        wire = httpx.HTTPTransport(verify=trusted, local_address=pc)
+        with httpx.Client(transport=wire, base_url=link) as http:
+            assert http.get(API + "/summary").status_code == 401
+        assert server.visits() == phone
+
+
+def test_only_a_phone_counts_as_showing_the_dock(links):
+    """The PC stays awake for phones, and not for a browser on the PC itself."""
+    server = links(stable=False)
+    live = server.config.app.state.live
+    origin = f"https://{links.ip}:{links.port}"
+    cookie = "__Host-halo=" + links.store.add("Test", [])
+    with running(server):
+        for source, counts in ((links.ip, False), (PHONE, True)):
+            sock = socket.create_connection(
+                (links.ip, links.port), 5, source_address=(source, 0)
+            )
+            with connect(
+                origin.replace("https", "wss") + API + "/live",
+                sock=sock,
+                ssl=links.trust(links.ip),
+                proxy=None,
+                origin=origin,
+                additional_headers={"Cookie": cookie},
+            ) as ws:
+                for _ in range(2):
+                    assert json.loads(ws.recv(timeout=12))["time"] > 0
+            assert (live.phone_seen > 0) == counts
 
 
 def test_both_links_work_at_once_with_their_own_certificate_and_pairing(

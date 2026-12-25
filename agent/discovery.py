@@ -98,6 +98,12 @@ class Loop(asyncio.ProactorEventLoop):
         super().__init__(Listener())
         self.watch = None
 
+    async def shutdown_default_executor(self, timeout=None):
+        """Do not wait for a lookup of a name that nobody answers. It takes Windows 7 s."""
+        self._executor_shutdown_called = True
+        if self._default_executor is not None:
+            self._default_executor.shutdown(wait=False, cancel_futures=True)
+
     def call_exception_handler(self, context):
         # Listener already dealt with visitors that were cut off early.
         if getattr(context.get("exception"), "winerror", None) != 64:
@@ -133,8 +139,6 @@ class SecureServer(uvicorn.Server):
         super().__init__(config)
         self.shown = shown
         self.others = others or {}
-        self.arrived = 0.0
-        self.visited = set()
         self.phones = {}
 
     def greet(self, tls, name, _context):
@@ -147,8 +151,6 @@ class SecureServer(uvicorn.Server):
         # A browser on this PC never passes the firewall, so it proves nothing.
         if visit and visit.ip != self.config.host:
             visit.host = host
-            self.visited.add(host)
-            self.arrived = time.monotonic()
 
     def finished(self, visit, error):
         if not visit.host:
@@ -165,6 +167,14 @@ class SecureServer(uvicorn.Server):
         else:
             # Often a spare connection that the browser no longer needed.
             phone.cut = time.monotonic()
+
+    def visits(self):
+        """When a phone last came to each link. Another PC says nothing about phones."""
+        pcs, times = self.config.app.state.live.watchers, {}
+        for (ip, host), phone in list(self.phones.items()):
+            if ip not in pcs:
+                times[host] = max(times.get(host, 0), *vars(phone).values())
+        return times
 
     def trouble(self):
         """What the last visits say about certificates, and which link they were for."""

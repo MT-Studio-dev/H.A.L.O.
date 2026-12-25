@@ -29,6 +29,7 @@ import {
   Code2,
   Timer,
   Moon,
+  MonitorSmartphone,
   type LucideIcon,
 } from 'lucide-react'
 import {
@@ -45,12 +46,22 @@ import {
   type Settings,
   type Save,
   type Layout,
+  type OtherPC,
 } from './model'
 
 export const tabs = ['Dock', 'Monitor', 'Control', 'Workspace', 'Settings'] as const
 export type Page = (typeof tabs)[number]
 export type Panel =
-  'Profiles' | 'Apps' | 'Devices' | 'Sharing' | 'Layout' | 'Macros' | 'Network' | 'Weather' | null
+  | 'Profiles'
+  | 'Apps'
+  | 'Devices'
+  | 'Sharing'
+  | 'Layout'
+  | 'Saved layouts'
+  | 'Macros'
+  | 'Network'
+  | 'Weather'
+  | null
 type Context = {
   forecast: ReturnType<typeof useForecast>
   s: Settings
@@ -95,6 +106,7 @@ const icons: Record<Metric, LucideIcon> = {
 export const pIcons = {
   Overview: Monitor,
   Gaming: Gamepad2,
+  PCs: MonitorSmartphone,
   Developer: Code2,
   Focus: Timer,
   Standby: Moon,
@@ -163,10 +175,11 @@ export function Box({
   )
 }
 export function Profiles() {
-  const { s, select } = useDock()
+  const { s, select, data } = useDock()
   const desc = [
     'Clock, system load and shortcuts',
     'GPU, thermals and frame rate',
+    'All your PCs at a glance',
     'Service health and GitHub activity',
     'Focus timer, tasks and music',
     'Minimal clock with gentle movement',
@@ -175,6 +188,8 @@ export function Profiles() {
     <div className="stack">
       {profiles.map((p, i) => {
         const I = pIcons[p]
+        // With a single PC this would only push the other profiles out of sight.
+        if (p === 'PCs' && s.profile !== p && !Object.keys(data?.links?.pcs || {}).length) return
         return (
           <button key={p} className="option" onClick={() => select(p)}>
             <I />
@@ -542,6 +557,75 @@ export function Health() {
     </div>
   )
 }
+const pcStates: Record<string, string> = {
+  Renew: 'Renew on Windows',
+  Stranger: 'Check on Windows',
+}
+function PC({ name, pc, here = false }: { name: string; pc: OtherPC; here?: boolean }) {
+  const { s } = useDock()
+  const on = pc.state === 'Live'
+  const temp = Math.max(pc.cpuTemp ?? -1, pc.gpuTemp ?? -1)
+  const readings: [string, number | undefined, string][] = [
+    ['CPU', pc.cpu, '%'],
+    ['GPU', pc.gpu, '%'],
+    ['RAM', pc.ram, '%'],
+    ['Temp', temp < 0 ? undefined : temp, '°C'],
+  ]
+  return (
+    <section className={'pc' + (on ? '' : ' away')} aria-label={name}>
+      <div className="line">
+        <strong>
+          <i className={on ? 'dot' : 'dot off'} />
+          <span>{name}</span>
+        </strong>
+        <small className={on ? '' : 'warn'}>
+          {!on
+            ? pcStates[pc.state] || pc.state
+            : here
+              ? 'This PC'
+              : Math.floor((pc.uptime || 0) / 3600) +
+                'h ' +
+                (Math.floor((pc.uptime || 0) / 60) % 60) +
+                'm'}
+        </small>
+      </div>
+      {on && (
+        <div className="pcReadings">
+          {readings.map(([label, value, unit]) => (
+            <span key={label} className={unit === '°C' && temp >= s.alert ? 'hot' : ''}>
+              <small>{label}</small>
+              <b>
+                {fmt(value)}
+                {value != null && <small>{unit}</small>}
+              </b>
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+function PCs() {
+  const { data, info, live } = useDock()
+  const others = Object.entries(data?.links?.pcs || {})
+  const here = { ...data, state: live && data ? 'Live' : 'Offline' } as OtherPC
+  return (
+    <section className="feature pcs">
+      <PC here name={data?.host || 'This PC'} pc={here} />
+      {others.map(([name, pc]) => (
+        // Without this PC, nobody can say how the others are doing.
+        <PC key={name} name={name} pc={live ? pc : { state: 'No data' }} />
+      ))}
+      {!others.length && (
+        <small>
+          {info.device.grants.includes('integrations')
+            ? 'To see more PCs here, open H.A.L.O. on Windows and choose Other PCs.'
+            : 'To see other PCs, select this device on Windows → Edit permissions → Connected services.'}
+        </small>
+      )}
+    </section>
+  )
+}
 export function Dock() {
   const { layout, data, s, go, inspect } = useDock()
   if (s.profile === 'Standby') return null
@@ -567,6 +651,8 @@ export function Dock() {
           <h3>Services</h3>
           <Health />
         </section>
+      ) : s.profile === 'PCs' ? (
+        <PCs />
       ) : s.profile === 'Focus' ? (
         <section className="feature">
           <button className="plain" onClick={() => go('Workspace')}>

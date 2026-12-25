@@ -29,9 +29,13 @@ def check():
             panel = Panel(root)
             results = {}
 
-            def inspect():
+            def examine(patience=30):
+                live = panel.server and panel.server.config.app.state.live
+                if live and not live.stamp and patience:
+                    # The first start takes longer while Windows scans the new file.
+                    root.after(1000, examine, patience - 1)
+                    return
                 try:
-                    live = panel.server.config.app.state.live
                     if not panel.server.started or not panel.thread.is_alive():
                         raise RuntimeError(
                             "Test agent could not start on 127.0.0.1:8765"
@@ -75,6 +79,13 @@ def check():
                         results["permissions"] = changed["device"]["grants"] == [
                             "integrations"
                         ]
+                        summary = client.get("/api/v1/summary").raise_for_status()
+                        panel.show_pcs()
+                        panel.pc_window.withdraw()
+                        results["pcs"] = (
+                            summary.json()["ram"] > 0
+                            and panel.pc_window.winfo_exists() == 1
+                        )
                         client.post("/api/v1/forget", json={}).raise_for_status()
                         results["revoked"] = not panel.store.devices()
                     from agent.desktop import ServiceEditor
@@ -170,7 +181,7 @@ def check():
                 finally:
                     panel.quit()
 
-            root.after(7000, inspect)
+            root.after(7000, examine)
             root.mainloop()
             report.write_text(json.dumps(results), encoding="utf-8")
     except Exception:

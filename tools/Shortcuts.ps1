@@ -4,7 +4,8 @@ param(
     # Tests pass temporary folders. Install.cmd and Uninstall.cmd always use these defaults.
     [string]$Folder = (Join-Path $env:LOCALAPPDATA "Programs\MT Studio\HALO"),
     [string]$Programs = [Environment]::GetFolderPath('Programs'),
-    [string]$Startup = [Environment]::GetFolderPath('Startup')
+    [string]$Startup = [Environment]::GetFolderPath('Startup'),
+    [int]$Patience = 10
 )
 $ErrorActionPreference = "Stop"
 $exe = Join-Path $Folder "HALO.exe"
@@ -33,6 +34,11 @@ function Test-InUse([string]$Path) {
     # A running program cannot be opened for writing, even if Windows hides its path.
     if (!(Test-Path -LiteralPath $Path)) { return $false }
     try { [IO.File]::Open($Path, "Open", "ReadWrite", "None").Close(); $false } catch { $true }
+}
+# After Stop & quit, the program can take a few more seconds to end.
+for ($i = 0; $i -lt $Patience -and (Test-InUse $exe); $i++) {
+    if (!$i) { Write-Host "Waiting for H.A.L.O. to close..." }
+    Start-Sleep 1
 }
 if (Test-InUse $exe) {
     Write-Host "H.A.L.O. is running. Open it from the system tray, choose Stop & quit, then try again."
