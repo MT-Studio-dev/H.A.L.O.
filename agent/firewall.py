@@ -3,6 +3,7 @@
 import logging
 import ntpath
 import os
+import re
 import sys
 import threading
 import time
@@ -142,10 +143,11 @@ def inspect(ip, needed, program=sys.executable):
 
 def fix_command(program=sys.executable):
     """For the user to review and run. Private networks and the local subnet only."""
-    path = program.replace("'", "''")
+    # PowerShell also reads typographic single quotes as quotes.
+    path = re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", program)
     return (
         f"$halo = '{path}'; "
-        "Get-NetFirewallApplicationFilter -Program $halo -ErrorAction SilentlyContinue | "
+        "Get-NetFirewallApplicationFilter | Where-Object Program -eq $halo | "
         "Get-NetFirewallRule | Where-Object Direction -eq Inbound | Remove-NetFirewallRule; "
         "New-NetFirewallRule -DisplayName 'H.A.L.O.' -Direction Inbound -Action Allow "
         "-Program $halo -Profile Private -RemoteAddress LocalSubnet"

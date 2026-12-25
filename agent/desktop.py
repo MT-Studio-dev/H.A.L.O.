@@ -28,6 +28,8 @@ from .host import (
     addresses,
     choose_connection,
     create_server,
+    listening,
+    other_networks,
     port_in_use,
     port_owner,
     preference,
@@ -47,6 +49,7 @@ from .workspace import workspace_settings
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
 WARN = "#ffce73"
 log = logging.getLogger(__name__)
+diary = logging.getLogger("agent.connection")
 ACCESS = {
     "control": "PC controls & apps",
     "power": "Sleep, restart & off",
@@ -518,7 +521,7 @@ class PermissionEditor(tk.Toplevel):
 
 
 FIREWALL = {
-    "missing": "Windows Firewall has no rule for this copy of HALO.exe, so phones may not reach it.",
+    "missing": "Windows Firewall does not yet let this copy of HALO.exe receive everything a phone needs.",
     "blocked": "Windows Firewall is blocking this copy of HALO.exe, so phones cannot reach it.",
     "shields": "Windows is set to block all incoming connections, so phones cannot reach this PC.",
 }
@@ -606,6 +609,13 @@ class FirewallHelp(tk.Toplevel):
         self.buttons[-1].configure(text="Copied")
 
 
+def slept():
+    """How long this PC has been asleep since Windows started, in seconds."""
+    awake = ctypes.c_ulonglong()
+    ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(awake))
+    return time.monotonic() - awake.value / 1e7
+
+
 class PhoneSetup(tk.Toplevel):
     """Keep the certificate listener scoped to an explicit, temporary dialog."""
 
@@ -620,9 +630,15 @@ class PhoneSetup(tk.Toplevel):
         self.grab_set()
         self.bind("<Escape>", lambda _event: self.destroy())
 
-        def label(text, size=10, color=FG, font="Segoe UI"):
+        # Two columns keep the buttons on screen on a scaled laptop display.
+        scan = tk.Frame(self, bg=BG)
+        scan.pack(side="left", anchor="n")
+        trust = tk.Frame(self, bg=BG)
+        trust.pack(side="left", anchor="n", fill="y", padx=(28, 0))
+
+        def label(column, text, size=10, color=FG, font="Segoe UI"):
             item = tk.Label(
-                self,
+                column,
                 text=text,
                 bg=BG,
                 fg=color,
@@ -634,28 +650,36 @@ class PhoneSetup(tk.Toplevel):
             item.pack(fill="x", pady=4)
             return item
 
-        label("1   Scan to get the certificate", 14, MINT, "Segoe UI Semibold")
-        self.tip = label("", 10, MUTED)
-        self.qr = tk.Label(self, bg=BG)
+        label(scan, "1   Scan to get the certificate", 14, MINT, "Segoe UI Semibold")
+        self.tip = label(scan, "", 10, MUTED)
+        self.qr = tk.Label(scan, bg=BG)
         self.qr.pack(pady=6)
-        self.timer = label("", 10, MINT)
-        self.progress = label("", 10, MUTED)
+        self.timer = label(scan, "", 10, MINT)
+        self.progress = label(scan, "", 10, MUTED)
         label(
-            "Check the name and SHA-256 fingerprint on your phone before trusting this certificate. Never bypass a browser warning."
+            trust,
+            "Compare the name and SHA-256 fingerprint below with the certificate on your phone. Never bypass a browser warning.",
         )
-        self.fingerprint = label("", 10, MUTED, "Consolas")
-        label("2   Enable trust, then open the dock", 13, MINT, "Segoe UI Semibold")
+        self.fingerprint = label(trust, "", 10, MUTED, "Consolas")
         label(
-            "iPhone   Install the downloaded profile in Settings, then enable trust in General → About → Certificate Trust Settings."
-        )
-        label(
-            "Android   Use the CA certificate installer in Security settings and select the downloaded file."
+            trust, "2   Enable trust, then open the dock", 13, MINT, "Segoe UI Semibold"
         )
         label(
-            "Close this window. Scan the dock QR and use New pairing code.", 10, MUTED
+            trust,
+            "iPhone   In Settings tap Profile Downloaded within 8 minutes, compare it and install it. Then turn on trust in General → About → Certificate Trust Settings.",
         )
-        controls = tk.Frame(self, bg=BG)
-        controls.pack(fill="x", pady=(8, 0))
+        label(
+            trust,
+            "Android   Search Settings for CA certificate, choose Install anyway and pick the downloaded file, not as a Wi-Fi certificate. Then compare it under Trusted credentials → User.",
+        )
+        label(
+            trust,
+            "Close this window. Scan the dock QR and use New pairing code.",
+            10,
+            MUTED,
+        )
+        controls = tk.Frame(trust, bg=BG)
+        controls.pack(side="bottom", fill="x", pady=(8, 0))
         self.retry = tk.Button(
             controls,
             text="Refresh QR",
@@ -702,6 +726,7 @@ class PhoneSetup(tk.Toplevel):
         if self.download:
             self.download.close()
         self.download = None
+        self.reached = False
         self.previous = previous
         self.qr.configure(image="")
         try:
@@ -730,12 +755,20 @@ class PhoneSetup(tk.Toplevel):
         )
 
     def show_progress(self):
+        wrong_browser = self.download and self.download.wrong_browser
         if self.download and self.download.reached:
+            self.reached = True
+        if self.reached or wrong_browser:
             self.panel.phone_reached = True
-        if self.panel.phone_reached:
+        if self.reached:
             text, color = (
-                "Your phone reached this PC. Finish step 2, then scan the dock QR.",
+                "Your phone has the certificate. Finish step 2, then scan the dock QR. If iPhone Settings shows no profile, open the link in Safari.",
                 MINT,
+            )
+        elif wrong_browser:
+            text, color = (
+                "Your iPhone opened the link in another browser. Copy the address it shows into Safari.",
+                WARN,
             )
         elif self.panel.firewall_problem():
             text, color = (
@@ -745,7 +778,12 @@ class PhoneSetup(tk.Toplevel):
             )
         else:
             text, color = (
-                "Waiting for your phone. If its browser times out, connect it to the same network as this PC and switch off any VPN on it.",
+                "Waiting for your phone. On iPhone, open the link in Safari. If it times out, join this PC’s network and switch off any VPN."
+                + (
+                    " If it shows a certificate warning, choose New phone."
+                    if self.previous
+                    else ""
+                ),
                 MUTED,
             )
         self.progress.configure(text=text, fg=color)
@@ -786,18 +824,24 @@ class Panel:
         self.target, self.ip = choose_connection(
             self.store.folder, self.networks, resume_ip, adapter
         )
-        saved_label, _, saved_key = preference(self.store.folder)
-        self.stable = self.target != LOCAL and (
-            resume_ip is not None or bool(saved_key)
-        )
+        saved_label, _, saved_key, by_name = preference(self.store.folder)
+        self.stable = self.target != LOCAL and (resume_ip is not None or by_name)
         self.network_key = None
         self.unidentified = 0
-        if self.stable:
+        if self.target != LOCAL:
             self.network_key = network_keys().get(self.ip) if resume_ip else saved_key
+        self.others = [] if resume_ip else other_networks(self.store.folder)
+        self.moved = self.woke = False
+        # Return to the network chosen with Connect, because an address link needs it.
+        self.chosen, self.returned = self.network_key, 0
+        self.frames = None
         self.serve = None if resume_ip else saved_serve(self.store.folder)
-        self.setup_window = None
-        self.follow = tk.BooleanVar(value=True)
-        self.next_scan = time.monotonic() + 5
+        self.setup_window = self.firewall_help = None
+        self.proof, self.harmless = 0.0, None
+        self.problem = ""
+        self.follow = tk.BooleanVar(value=self.stable or self.target == LOCAL)
+        self.asleep, self.last_view = slept(), time.monotonic()
+        self.next_scan = self.last_view + 5
         self.port_busy = False
         self.url = ""
         self.sensor_panel = None
@@ -1253,57 +1297,95 @@ class Panel:
         self.tick_timer = self.root.after(600, self.tick)
 
     def firewall_problem(self):
-        """A phone that got through proves more than any reading of the rules."""
-        if not (self.ca and self.server) or self.server.arrived:
+        """A phone that got through proves that the reading it met is harmless."""
+        if not (self.ca and self.server):
             return ""
-        return FIREWALL.get(self.firewall.state, "")
+        state = self.firewall.state
+        if self.server.arrived > self.proof and state:
+            self.proof, self.harmless = self.server.arrived, state
+        return "" if state == self.harmless else FIREWALL.get(state, "")
 
     def phone_problem(self):
         """Name the step that failed: network access, address lookup or certificate."""
         if not (self.ca and self.server):
             return ""
-        if self.server.refused > self.server.trusted:
+        server = self.server
+        trouble, host = server.trouble() or ("", "")
+        if trouble:
+            what = {
+                "bypassed": f"A phone opened {host} past a certificate warning, so its "
+                "connection is not protected. ",
+                "refused": f"A phone found {host} but does not trust its certificate. ",
+                "unfinished": f"A phone found {host} but did not finish connecting. If it "
+                "shows a certificate warning: ",
+            }[trouble]
+            if host == server.shown:
+                return what + "Choose Set up phone and do both steps on it."
             return (
-                "A phone found this PC but refused its certificate. "
-                "Choose Set up phone and finish step 2 on that phone."
+                what
+                + "Switch to that link with the Stable phone link box and Connect, "
+                "then choose Set up phone."
             )
         if self.firewall_problem():
             return self.firewall_problem()
-        if self.phone_reached and self.stable and not self.server.arrived:
+        if (
+            self.phone_reached
+            and self.stable
+            and server.shown not in server.visited
+            and not (self.setup_window and self.setup_window.winfo_exists())
+        ):
             return (
-                "Your phone reached this PC, but has not opened the dock link yet. If its "
-                "browser cannot find the server, this network blocks local names. "
-                "Clear Stable phone link and press Connect."
+                "Your phone reached this PC, but has not opened the dock link. iPhone: use "
+                "Safari, or allow Chrome under Privacy & Security → Local Network. Android: "
+                "allow Nearby devices for Chrome. If it still fails, clear Stable phone link, "
+                "press Connect and set up the phone again."
             )
         return ""
 
     def fix_firewall(self):
-        if self.firewall.state in FIREWALL:
-            FirewallHelp(self.root, self.firewall.state, self.firewall.public)
+        if self.firewall_help and self.firewall_help.winfo_exists():
+            self.firewall_help.lift()
+        elif self.firewall.state in FIREWALL:
+            self.firewall_help = FirewallHelp(
+                self.root, self.firewall.state, self.firewall.public
+            )
 
     def check_phone_access(self):
         if self.ca:
-            needed = [(TCP, PORT)]
+            needed = [(TCP, PORT), (TCP, SETUP_PORT)]
             if self.stable:
                 needed.append((UDP, MDNS))
-            if self.setup_window and self.setup_window.winfo_exists():
-                needed.append((TCP, SETUP_PORT))
             self.firewall.poll(self.ip, needed)
         problem = self.phone_problem()
+        if problem != self.problem:
+            diary.info("Advice: %s", problem or "none")
+            self.problem = problem
         self.help.configure(text=problem or self.advice, fg=WARN if problem else MUTED)
         if self.firewall_problem():
             self.fixbtn.pack(anchor="w", pady=(4, 0), after=self.help)
         else:
             self.fixbtn.pack_forget()
+            if self.firewall.state == "open" and self.firewall_help:
+                self.firewall_help.destroy()
+                self.firewall_help = None
 
     def update_view(self):
         if self.instance and self.instance.requested():
             self.show()
-        if time.monotonic() >= self.next_scan:
-            self.next_scan = time.monotonic() + 5
+        before, self.asleep = self.asleep, slept()
+        seen, self.last_view = self.last_view, time.monotonic()
+        # Modern Standby freezes this app, but Windows may not count it as sleep. A shorter
+        # gap only means that the window was busy, for example behind a Windows prompt.
+        if self.asleep - before > 1 or self.last_view - seen > 120:
+            diary.info("The PC woke after %d s", self.last_view - seen)
+            self.woke = True
+        if self.woke or self.last_view >= self.next_scan:
+            self.next_scan = self.last_view + 5
             try:
-                self.refresh_networks(addresses())
-            except OSError:
+                self.refresh_networks(addresses(), self.woke)
+                self.woke = False
+            except (OSError, RuntimeError):
+                # Windows can fail to list its adapters while they come back.
                 log.warning("Network list unavailable")
         self.asus.poll()
         if self.server and self.server.started:
@@ -1335,10 +1417,16 @@ class Panel:
             self.code.configure(text="— — — —")
             self.expiry.configure(text="Create a code when ready")
         if self.url and self.server and self.server.started and self.thread.is_alive():
+            self.moved = False
             self.status.configure(text=self.url)
+            live = self.server.config.app.state.live
+            active = [
+                live.displays[row["id"]] for row in rows if row["id"] in live.displays
+            ]
+            screen, seen = max(active, key=lambda i: i[1]) if active else (None, 0)
             if self.stable and self.server.discovery_error is True:
                 self.help.configure(
-                    text="Local name unavailable. Retry Connect or use direct IP.",
+                    text="The .local link could not be announced. H.A.L.O. tries again every ten seconds. For the address link, clear Stable phone link and press Connect.",
                     fg=WARN,
                 )
                 self.fixbtn.pack_forget()
@@ -1346,22 +1434,17 @@ class Panel:
                 self.pairbtn.configure(state="disabled")
             else:
                 self.pairbtn.configure(state="normal")
+                self.qr.configure(image=self.image, text="", width=0, height=0)
                 self.check_phone_access()
-            live = self.server.config.app.state.live
-            active = [
-                live.displays[row["id"]] for row in rows if row["id"] in live.displays
-            ]
             heading = "H.A.L.O.   ·   MT Studio"
-            if active:
-                screen, seen = max(active, key=lambda i: i[1])
-                if time.monotonic() - seen < 75:
-                    orientation = (
-                        "Landscape" if screen.width > screen.height else "Portrait"
-                    )
-                    fit = "Fits" if screen.fits else "Check fit"
-                    heading = f"H.A.L.O.  ·  {orientation} {screen.width}×{screen.height}  ·  {fit}"
-                    if screen.weather:
-                        heading += "  ·  Weather"
+            if screen and time.monotonic() - seen < 75:
+                orientation = (
+                    "Landscape" if screen.width > screen.height else "Portrait"
+                )
+                fit = "Fits" if screen.fits else "Check fit"
+                heading = f"H.A.L.O.  ·  {orientation} {screen.width}×{screen.height}  ·  {fit}"
+                if screen.weather:
+                    heading += "  ·  Weather"
             self.root.title(heading)
 
     def stopped(self):
@@ -1387,7 +1470,7 @@ class Panel:
                 text = "Check the tray for another H.A.L.O. and use Stop & quit there."
             self.help.configure(text=text, fg=WARN)
         else:
-            self.status.configure(text="Server stopped. Select Connect to retry.")
+            self.status.configure(text="Server stopped. Retrying…")
             self.help.configure(
                 text="Check the selected address and the agent log in Data folder.",
                 fg=MUTED,
@@ -1435,6 +1518,14 @@ class Panel:
             ):
                 self.unidentified += 1
                 return
+            match = self.known_network(keys)
+        elif self.network_key != self.chosen:
+            # Wait for a second look, because an adapter can come and go while waking up.
+            back = {ip: key for ip, key in keys.items() if key == self.chosen}
+            self.returned = self.returned + 1 if back else 0
+            if self.returned > 1:
+                match = self.known_network(back) or match
+        if not match:
             self.online = False
             return
         self.online = True
@@ -1444,37 +1535,60 @@ class Panel:
                 self.network.set(match[0])
             self.target, self.ip = match
 
-    def refresh_networks(self, available):
-        """Follow DHCP only on the network and adapter confirmed by the user."""
+    def known_network(self, keys):
+        """Move only to a network the user confirmed, such as Wi-Fi without the cable."""
+        for place in self.others:
+            label, ip, key = place
+            match = current_address(label, ip, key, self.networks, keys)
+            if match:
+                current = (self.target, self.ip, self.network_key)
+                self.others = [current, *(p for p in self.others if p != place)]
+                self.network_key, self.returned = key, 0
+                return match
+        return None
+
+    def refresh_networks(self, available, woke=False):
+        """Follow the PC between addresses and networks confirmed by the user."""
         previous = self.ip
         if self.networks != available:
             self.networks = available
             self.network.configure(values=[*available, TAILSCALE])
         self.find_address()
-        if self.server and (not self.online or previous != self.ip):
+        alive = bool(self.server) and self.thread.is_alive()
+        closed = alive and self.server.started and not listening(self.server)
+        if closed:
+            diary.warning("The port closed by itself. Starting again")
+        # After sleep, neither the sockets nor the announced name can be relied on.
+        renew = alive and (woke or closed)
+        if self.unidentified and (renew or not alive):
+            # Keep a running server through a short doubt, but never start one on a guess.
+            self.online = False
+        # Keep the note until the server runs, because the first start can be refused.
+        self.moved = self.moved or previous != self.ip
+        if self.server and (renew or not self.online or previous != self.ip):
             self.stop()
             self.start()
-        elif self.online and self.port_busy:
-            if not port_in_use(self.ip):
-                self.start()
-        elif self.online and not self.server:
+        elif self.online and not alive and not (self.server and port_in_use(self.ip)):
+            # Windows refuses a new address for a few seconds, so keep trying.
             self.start()
 
     def start(self):
         self.port_busy = False
         self.phone_reached = False
+        self.proof, self.harmless = 0.0, None
         self.fixbtn.pack_forget()
         self.cancel_code()
         if not self.online:
+            diary.info("Waiting for a known network")
             self.server = self.thread = self.ca = None
             self.url = ""
             self.status.configure(
                 text="Waiting for the saved network"
-                if self.stable
+                if self.network_key
                 else f"Waiting for {self.ip}"
             )
             self.help.configure(
-                text="Reconnect the same adapter or choose another address.",
+                text="Reconnect a network you used before, or choose an address and press Connect.",
                 fg=MUTED,
             )
             self.qr.configure(image="", text="Offline", fg=MUTED, width=14, height=7)
@@ -1488,16 +1602,24 @@ class Panel:
                 self.store,
                 self.ip,
                 stable=self.stable,
+                known=[ip for _, ip, _ in self.others],
                 **({"serve": self.serve} if self.serve else {}),
             )
-        except (ValueError, OSError):
+        except Exception:
             log.exception("Unable to start on selected address")
             self.server = self.thread = self.ca = None
-            self.status.configure(text="Address unavailable. Retrying…")
+            self.status.configure(text="Could not start. Retrying…")
+            self.help.configure(
+                text="The reason is in the agent log in Data folder.", fg=MUTED
+            )
             self.qr.configure(image="", text="Offline", fg=MUTED, width=14, height=7)
             for btn in (self.openbtn, self.exportbtn, self.pairbtn):
                 btn.configure(state="disabled")
             return
+        if self.frames:
+            # The game chosen for this session survives a restart of the server.
+            frames = self.server.config.app.state.live.frameview
+            frames.enabled, frames.target = self.frames
         self.pairbtn.configure(state="disabled")
         self.exportbtn.configure(state="normal" if self.ca else "disabled")
         self.openbtn.configure(
@@ -1506,13 +1628,21 @@ class Panel:
         if self.serve:
             text = "Tailscale Serve · Scan the dock QR on your private network."
         elif self.stable:
-            text = "Choose Set up phone once, then scan this QR to open the dock."
+            text = (
+                "Choose Set up phone once, then scan this QR. On iPhone, open it in Safari. "
+                "If a phone cannot find the server, clear Stable phone link and press Connect."
+            )
             if not self.network_key:
                 text = (
                     "After a network change, select the adapter again. Keep this link."
                 )
         elif self.ca:
-            text = "Direct IP link. Enable Stable phone link and Connect to switch."
+            text = (
+                "This address has its own certificate. Choose Set up phone once, then scan "
+                "this QR. Phones that use the .local link keep it."
+            )
+            if self.moved:
+                text = "The address of this PC changed. " + text
         else:
             text = "For a phone, select your trusted LAN or VPN address above."
         self.advice = text
@@ -1528,6 +1658,7 @@ class Panel:
         self.image = ImageTk.PhotoImage(image)
         self.qr.configure(image=self.image, text="", width=0, height=0)
         self.status.configure(text="Starting…")
+        diary.info("Serving %s on %s", self.url, self.ip)
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
 
@@ -1559,7 +1690,7 @@ class Panel:
             messagebox.showinfo("Connection", "Choose an active address from the list.")
             return
         stable = label != LOCAL and self.follow.get()
-        key = network_keys().get(available[label]) if stable else None
+        key = network_keys().get(available[label]) if label != LOCAL else None
         if stable and self.remember.get() and not key:
             messagebox.showinfo(
                 "Connection",
@@ -1568,20 +1699,26 @@ class Panel:
             return
         if label != LOCAL:
             prompt = (
-                "Use a stable .local link on this trusted network? "
-                "Install its certificate and pair once. IP changes on the same network keep the link."
+                "Use the .local link on this trusted network? "
+                "Install its certificate and pair once. The link stays the same when the address changes."
                 if stable
-                else "Use a direct IP link on this trusted network? A changed IP needs a different certificate and pairing."
+                else "Use this PC's address as the link on this trusted network? It needs its own certificate and pairing, and new ones if the address changes."
             )
             if self.remember.get():
-                prompt += " Reconnect at startup on the selected network."
+                prompt += " H.A.L.O. then connects by itself at startup, and moves between the networks you confirm here."
             if not messagebox.askokcancel("Phone access", prompt):
                 return
         self.stop()
+        # Return by itself only to networks that were confirmed with Remember checked.
+        folder = self.store.folder
+        saved = [preference(folder)[:3], *other_networks(folder)]
+        places = saved if self.remember.get() else []
+        self.others = [p for p in places if key and p[2] and p[2] != key][:4]
         self.networks = available
         self.network.configure(values=[*available, TAILSCALE])
-        self.target, self.ip = label, available[label]
+        self.target, self.ip, self.moved = label, available[label], False
         self.stable, self.network_key, self.serve = stable, key, serve
+        self.chosen, self.returned = key, 0
         self.find_address()
         self.start()
         if self.server:
@@ -1592,6 +1729,8 @@ class Panel:
                     self.ip,
                     self.network_key,
                     self.serve if self.remember.get() else None,
+                    self.others,
+                    self.stable,
                 )
                 if label == LOCAL and not self.serve:
                     self.remember.set(False)
@@ -1604,6 +1743,8 @@ class Panel:
         if self.setup_window and self.setup_window.winfo_exists():
             self.setup_window.destroy()
         if self.server:
+            frames = self.server.config.app.state.live.frameview
+            self.frames = frames.enabled, frames.target
             self.server.should_exit = True
             self.thread.join(5)
 
@@ -1625,7 +1766,14 @@ def main(resume_ip=None, adapter=None):
                 DATA / "agent.log", maxBytes=1_048_576, backupCount=2, encoding="utf-8"
             )
         ],
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         level=logging.WARNING,
+    )
+    diary.setLevel(logging.INFO)
+    # A windowed app has no console, so an error in a background thread would vanish.
+    threading.excepthook = lambda failure: log.error(
+        "Background thread failed",
+        exc_info=(failure.exc_type, failure.exc_value, failure.exc_traceback),
     )
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
     instance = Instance(DATA)

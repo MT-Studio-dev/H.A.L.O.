@@ -37,7 +37,9 @@ def setup(tmp_path):
     """Use the real script with temporary folders in place of the user's own."""
     source = tmp_path / "download"
     folders = {
-        name: tmp_path / name for name in ("Folder with 'quote", "Programs", "Startup")
+        # Windows profile folders can have names in any script.
+        name: tmp_path / name
+        for name in ("Folder with 'quote \u092e\u0928\u0941", "Programs", "Startup")
     }
     for folder in (source, folders["Programs"], folders["Startup"]):
         folder.mkdir()
@@ -103,11 +105,26 @@ def test_install_update_and_uninstall(setup):
     assert not setup.exe.parent.exists()
 
 
+@pytest.mark.parametrize("name", ["Install", "Uninstall"])
+def test_wrapper_reports_a_failure(tmp_path, name):
+    shutil.copy(TOOLS / f"{name}.cmd", tmp_path)
+    (tmp_path / "Shortcuts.ps1").write_text("exit 1")
+    result = subprocess.run(
+        ["cmd.exe", "/d", "/c", str(tmp_path / f"{name}.cmd")],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=40,
+        check=False,
+    )
+    assert result.returncode == 1
+
+
 def test_running_copy_is_never_replaced_or_removed(setup):
     setup.source.write_bytes(b"new")
     setup.exe.parent.mkdir()
     shutil.copy(Path(os.environ["SystemRoot"]) / "System32/ping.exe", setup.exe)
     before = setup.exe.read_bytes()
+    setup.menu.write_bytes(b"shortcut")
     process = subprocess.Popen(
         [str(setup.exe), "-n", "40", "127.0.0.1"], stdout=subprocess.DEVNULL
     )
@@ -116,6 +133,8 @@ def test_running_copy_is_never_replaced_or_removed(setup):
             result = setup.run(action)
             assert result.returncode == 1 and "Stop & quit" in result.stdout
             assert setup.exe.read_bytes() == before
+            assert setup.menu.exists()
+            assert not setup.exe.with_name("HALO.exe.new").exists()
     finally:
         process.kill()
         process.wait(10)

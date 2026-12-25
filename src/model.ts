@@ -147,6 +147,7 @@ export type Info = {
   version?: string
   weatherPlace?: Place | null
   device: { id: string; name: string; grants: string[]; expires?: number }
+  links?: string[]
   apps: string[]
   outputs: Record<string, string>
   home: string[]
@@ -221,9 +222,15 @@ export class HttpError extends Error {
     super(msg)
   }
 }
-export async function request<T = unknown>(path: string, body?: unknown, file?: File): Promise<T> {
+export async function request<T = unknown>(
+  path: string,
+  body?: unknown,
+  file?: File,
+  cancel?: AbortSignal,
+): Promise<T> {
   const ctl = new AbortController(),
     t = window.setTimeout(() => ctl.abort(), file ? 90000 : 10000)
+  cancel?.addEventListener('abort', () => ctl.abort())
   try {
     const r = await fetch(API + path, {
       method: body === undefined && !file ? 'GET' : 'POST',
@@ -248,6 +255,17 @@ export async function request<T = unknown>(path: string, body?: unknown, file?: 
     throw new Error('PC did not respond. Check the agent and Wi-Fi.')
   } finally {
     clearTimeout(t)
+  }
+}
+// This PC's links, kept for the offline screen. Only the paired PC can fill the list.
+export function otherLinks(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem('halo-links') || '[]')
+    return (Array.isArray(saved) ? saved : []).filter(
+      (link) => /^https:\/\/[a-z0-9.-]+:\d+$/.test(link) && link !== location.origin,
+    )
+  } catch {
+    return []
   }
 }
 export const message = (e: unknown) => (e instanceof Error ? e.message : 'Request failed')
@@ -279,6 +297,7 @@ export function useLive(interval: number) {
   const delay = useRef(interval)
   delay.current = interval
   const fresh = useRef(0)
+  const touched = useRef(false)
   useEffect(() => {
     let ws: WebSocket | undefined,
       disposed = false,
@@ -286,23 +305,46 @@ export function useLive(interval: number) {
       watchdog = 0,
       retries = 0,
       rendered = 0,
-      opening = false
+      opening = false,
+      unpaired = false,
+      pulse = Date.now(),
+      started = 0,
+      attempt: AbortController | undefined
+    // iOS can leave a Home Screen app marked as hidden after the phone was unlocked.
+    // Focus or a tap shows that somebody is looking at it.
+    const away = () => document.hidden && !document.hasFocus() && !touched.current
     function retry() {
       if (disposed) return
       clearTimeout(timeout)
       clearInterval(watchdog)
       fresh.current = 0
       setStatus('offline')
-      timeout = window.setTimeout(connect, Math.min(12000, 1000 * 2 ** retries++))
+      later(Math.min(5000, 1000 * 2 ** retries++))
+    }
+    function later(wait: number) {
+      clearTimeout(timeout)
+      timeout = window.setTimeout(() => {
+        timeout = 0
+        connect()
+      }, wait)
     }
     async function connect() {
-      if (disposed || document.hidden || opening || ws) return
+      if (disposed || away() || opening || ws) return
       clearTimeout(timeout)
+      timeout = 0
       opening = true
+      started = Date.now()
+      attempt = new AbortController()
       try {
-        const result = await request<Info>('/status')
-        if (disposed || document.hidden) return
+        const result = await request<Info>('/status', undefined, undefined, attempt.signal)
+        unpaired = false
+        if (disposed || away()) return
         setInfo(result)
+        try {
+          if (result.links?.length) localStorage.setItem('halo-links', JSON.stringify(result.links))
+        } catch {
+          // Storage is full. The dock works without the list.
+        }
         const channel = new WebSocket(
           (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + API + '/live',
         )
@@ -357,7 +399,8 @@ export function useLive(interval: number) {
         }
       } catch (e) {
         if (disposed) return
-        if (e instanceof HttpError && e.status === 401) {
+        unpaired = e instanceof HttpError && e.status === 401
+        if (unpaired) {
           setInfo(null)
           setData(null)
           setHistory([])
@@ -368,34 +411,69 @@ export function useLive(interval: number) {
       }
     }
     const pause = () => {
+      attempt?.abort()
       clearTimeout(timeout)
+      timeout = 0
       clearInterval(watchdog)
       fresh.current = 0
       ws?.close()
       ws = undefined
       setStatus((old) => (old === 'pair' ? 'pair' : 'offline'))
     }
-    const visible = () => (document.hidden ? pause() : connect())
+    // The phone woke up or changed networks, so start over with short waits.
+    const wake = () => {
+      retries = 0
+      connect()
+    }
+    const online = () => {
+      // A request from before the change can only time out.
+      attempt?.abort()
+      wake()
+    }
+    const visible = () => {
+      touched.current = false
+      if (document.hidden) pause()
+      else wake()
+    }
     const offline = () => {
       pause()
-      timeout = window.setTimeout(connect, 2000)
+      later(2000)
     }
-    window.addEventListener('online', connect)
+    const touch = () => {
+      if (!document.hidden) return
+      touched.current = true
+      wake()
+    }
+    // A phone can also wake up without any of these events, so look every second.
+    const heart = window.setInterval(() => {
+      const now = Date.now()
+      const slept = now - pulse > 5000
+      pulse = now
+      if (away() || unpaired) return
+      // Leave a request alone that an event has sent since the phone woke up.
+      if (slept && now - started > 5000) online()
+      else if (!ws && !opening && !timeout) wake()
+    }, 1000)
+    window.addEventListener('online', online)
     window.addEventListener('offline', offline)
     window.addEventListener('pagehide', pause)
-    window.addEventListener('pageshow', connect)
+    window.addEventListener('pageshow', wake)
+    window.addEventListener('pointerdown', touch)
     document.addEventListener('visibilitychange', visible)
     connect()
     return () => {
       disposed = true
+      attempt?.abort()
       clearTimeout(timeout)
       clearInterval(watchdog)
+      clearInterval(heart)
       fresh.current = 0
       ws?.close()
-      window.removeEventListener('online', connect)
+      window.removeEventListener('online', online)
       window.removeEventListener('offline', offline)
       window.removeEventListener('pagehide', pause)
-      window.removeEventListener('pageshow', connect)
+      window.removeEventListener('pageshow', wake)
+      window.removeEventListener('pointerdown', touch)
       document.removeEventListener('visibilitychange', visible)
     }
   }, [version])

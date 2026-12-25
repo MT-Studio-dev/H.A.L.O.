@@ -11,10 +11,14 @@ import time
 import uvicorn
 from starlette.responses import Response
 
+from .discovery import event_loop
+
 LIFETIME = 180
 # A fixed port, so that a firewall rule for ports instead of the program can cover it.
 SETUP_PORT = 8766
 TAILSCALE = "Tailscale Serve   ·   Managed HTTPS"
+# These iPhone browsers save the file without offering to install it.
+NOT_SAFARI = re.compile(rb"CriOS|FxiOS|EdgiOS")
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 
 
@@ -45,10 +49,11 @@ class CertificateDownload:
     """A temporary listener containing one public DER certificate, no app or API."""
 
     def __init__(self, ip, ca, previous=None):
-        self.reached = False
+        self.reached = self.wrong_browser = False
         self.data = ca.read_bytes()
         self.fingerprint = hashlib.sha256(self.data).hexdigest().upper()
-        self.path = "/" + secrets.token_urlsafe(20) + "/HALO-Root.cer"
+        # Android shows only the file name, so tell the certificates apart by name.
+        self.path = f"/{secrets.token_urlsafe(20)}/HALO-{ca.parent.name}.cer"
         self.expires = time.monotonic() + LIFETIME
         self.socket = socket.socket()
         try:
@@ -78,6 +83,7 @@ class CertificateDownload:
                     log_config=None,
                     timeout_keep_alive=1,
                     timeout_graceful_shutdown=1,
+                    loop=event_loop,
                     **tls,
                 )
             )
@@ -94,15 +100,24 @@ class CertificateDownload:
             self.socket.close()
 
     async def respond(self, scope, receive, send):
-        self.reached = True
+        headers = dict(scope["headers"])
         if (
             scope["method"] not in ("GET", "HEAD")
             or scope["path"] != self.path
-            or dict(scope["headers"]).get(b"host") != self.authority.encode()
+            or headers.get(b"host") != self.authority.encode()
             or time.monotonic() >= self.expires
         ):
             response = Response(status_code=404)
+        elif NOT_SAFARI.search(headers.get(b"user-agent", b"")):
+            self.wrong_browser = True
+            response = Response(
+                "On iPhone, this certificate installs from Safari.\n\n"
+                "Copy this page's address and open it in Safari.",
+                media_type="text/plain",
+                headers={"Cache-Control": "no-store"},
+            )
         else:
+            self.reached = True
             response = Response(
                 self.data,
                 media_type="application/x-x509-ca-cert",

@@ -14,6 +14,7 @@ import {
 import {
   defaultLayout,
   message,
+  otherLinks,
   request,
   timeOf,
   useLive,
@@ -80,8 +81,8 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
             ? location.hostname.endsWith('.ts.net')
               ? 'Check Tailscale on both devices and confirm Serve is running on the PC.'
               : location.hostname.endsWith('.local')
-                ? 'Reconnect the PC and phone to the same network. Keep this link while H.A.L.O. retries.'
-                : 'Start H.A.L.O. and check the address on the PC. Use Stable phone link to keep your pairing when the IP changes.'
+                ? 'Check that the PC is awake, H.A.L.O. is running and both are on the same network. This page reconnects by itself.'
+                : 'Check that the PC is awake and H.A.L.O. is running. This page reconnects by itself. If the PC has a new address, open the link it shows.'
             : 'Choose New pairing code in the Windows agent. Enter the eight digits here.'}
         </p>
         {offline ? (
@@ -91,6 +92,21 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
               <RotateCw />
               Reconnect
             </button>
+            {otherLinks().length > 0 ? (
+              <small>If you also set up this phone for another link, try it:</small>
+            ) : (
+              location.hostname.endsWith('.local') && (
+                <small>
+                  If it stays offline although the PC is awake, clear Stable phone link on the PC,
+                  press Connect and set up this phone again.
+                </small>
+              )
+            )}
+            {otherLinks().map((link) => (
+              <a className="link" href={link} key={link}>
+                {link.replace('https://', '')}
+              </a>
+            ))}
           </div>
         ) : (
           <form onSubmit={pair} className="stack">

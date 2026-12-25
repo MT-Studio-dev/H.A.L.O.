@@ -45,6 +45,7 @@ CONTROL = {
 LINKS = {"home", "wake", "obs", "mqtt"}
 MAX_FILE = 32 * 1024 * 1024
 log = logging.getLogger(__name__)
+diary = logging.getLogger("agent.connection")
 
 
 class Pair(BaseModel):
@@ -241,10 +242,11 @@ class Live:
         return data
 
 
-def make_app(store, origin, live=None):
+def make_app(store, origin, live=None, also=(), elsewhere=()):
+    """Serve one app under each link. Every link keeps its own cookie and pairing."""
     secure = origin.startswith("https://")
     cookie = "__Host-halo" if secure else "halo_local"
-    host = origin.split("://")[1]
+    origins = {link.split("://")[1]: link for link in (origin, *also)}
     live = live or Live(store.cfg)
     cfg = store.cfg
     challenges = {}
@@ -275,10 +277,11 @@ def make_app(store, origin, live=None):
     @app.middleware("http")
     async def boundary(request: Request, call_next):
         h = request.headers
-        if h.get("host") != host or (h.get("origin") and h["origin"] != origin):
+        here = origins.get(h.get("host"))
+        if not here or (h.get("origin") and h["origin"] != here):
             return Response(status_code=403)
         if request.method not in ("GET", "HEAD"):
-            if h.get("origin") != origin or h.get("x-halo") != "dock":
+            if h.get("origin") != here or h.get("x-halo") != "dock":
                 return Response(status_code=403)
             size = h.get("content-length", "")
             limit = MAX_FILE if request.url.path == API + "/upload" else 90000
@@ -288,7 +291,7 @@ def make_app(store, origin, live=None):
         response.headers.update(
             {
                 "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' "
-                + origin.replace("http", "ws", 1),
+                + here.replace("http", "ws", 1),
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
                 "Cache-Control": "no-store"
@@ -343,6 +346,8 @@ def make_app(store, origin, live=None):
         result = {
             "device": device,
             "version": VERSION,
+            # For the phone's offline screen, when this link stops working.
+            "links": [*origins.values(), *elsewhere] if secure else [],
             "apps": [],
             "outputs": {},
             "wake": [],
@@ -413,15 +418,14 @@ def make_app(store, origin, live=None):
     @app.websocket(API + "/live")
     async def socket(ws: WebSocket):
         token = ws.cookies.get(cookie)
-        if (
-            ws.headers.get("host") != host
-            or ws.headers.get("origin") != origin
-            or not store.device(token)
-        ):
+        here = origins.get(ws.headers.get("host"))
+        device = store.device(token)
+        if not here or ws.headers.get("origin") != here or not device:
             await ws.close(code=4401)
             return
         await ws.accept()
-        sent = 0
+        sent, began, name = 0, time.monotonic(), device["id"][-6:].upper()
+        diary.info("Dock %s connected through %s", name, here)
         try:
             while True:
                 device = store.device(token)
@@ -438,6 +442,8 @@ def make_app(store, origin, live=None):
                         await asyncio.wait_for(live.event.wait(), 3)
         except (TimeoutError, WebSocketDisconnect, OSError, RuntimeError):
             pass
+        finally:
+            diary.info("Dock %s left after %d s", name, time.monotonic() - began)
 
     @app.post(API + "/prepare/{key}")
     def prepare(key: str, device=paired):

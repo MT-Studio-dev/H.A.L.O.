@@ -21,6 +21,7 @@ import {
   measures,
   fmt,
   units,
+  otherLinks,
   request,
   themes,
   timeOf,
@@ -514,10 +515,16 @@ function Connection() {
           {location.hostname.endsWith('.ts.net')
             ? 'Check that both devices are signed in to Tailscale and Serve is running on your PC.'
             : location.hostname.endsWith('.local')
-              ? 'Keep this link. Check that H.A.L.O. is running on the same network, then reconnect.'
-              : 'Check the address shown in the Windows app. Enable Stable phone link there to keep your pairing across IP changes.'}
+              ? 'Check that the PC is awake and H.A.L.O. is running on the same network. This link reconnects by itself.'
+              : 'Check that the PC is awake and H.A.L.O. is running. If the PC has a new address, open the link it shows.'}
         </small>
       )}
+      {!live &&
+        otherLinks().map((link) => (
+          <a className="link" href={link} key={link}>
+            Open {link.replace('https://', '')}, if this phone was set up for it
+          </a>
+        ))}
       {live && error && (
         <small role="status">Couldn’t test the connection. Try again shortly.</small>
       )}

@@ -10,21 +10,31 @@ $ErrorActionPreference = "Stop"
 $exe = Join-Path $Folder "HALO.exe"
 $menuLink = Join-Path $Programs 'H.A.L.O. by MT Studio.lnk'
 $startupLink = Join-Path $Startup 'H.A.L.O. by MT Studio.lnk'
-$shell = New-Object -ComObject WScript.Shell
+# WScript.Shell cannot store a user folder name outside the system's alphabet.
+$shell = New-Object -ComObject Shell.Application
+function Get-HaloLink([string]$Path) {
+    $shell.Namespace((Split-Path $Path)).ParseName((Split-Path $Path -Leaf)).GetLink
+}
 function New-HaloShortcut([string]$Path) {
-    $link = $shell.CreateShortcut($Path)
-    $link.TargetPath = $exe
+    if (!(Test-Path -LiteralPath $Path)) { [IO.File]::WriteAllBytes($Path, @()) }
+    $link = Get-HaloLink $Path
+    $link.Path = $exe
     $link.WorkingDirectory = $Folder
-    $link.IconLocation = "$exe,0"
+    $link.SetIconLocation($exe, 0)
     $link.Save()
 }
 function Test-HaloShortcut([string]$Path) {
-    (Test-Path -LiteralPath $Path) -and ($shell.CreateShortcut($Path).TargetPath -eq $exe)
+    (Test-Path -LiteralPath $Path) -and ((Get-HaloLink $Path).Path -eq $exe)
 }
 function Remove-HaloShortcut([string]$Path) {
     if (Test-HaloShortcut $Path) { Remove-Item -LiteralPath $Path }
 }
-if (Get-Process -Name HALO -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
+function Test-InUse([string]$Path) {
+    # A running program cannot be opened for writing, even if Windows hides its path.
+    if (!(Test-Path -LiteralPath $Path)) { return $false }
+    try { [IO.File]::Open($Path, "Open", "ReadWrite", "None").Close(); $false } catch { $true }
+}
+if (Test-InUse $exe) {
     Write-Host "H.A.L.O. is running. Open it from the system tray, choose Stop & quit, then try again."
     exit 1
 }

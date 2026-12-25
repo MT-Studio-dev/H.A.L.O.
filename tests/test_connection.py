@@ -5,6 +5,7 @@ import json
 import socket
 import sqlite3
 import threading
+import time
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from unittest.mock import Mock
 
 import psutil
 import pytest
+from cryptography import x509
 
 from agent import VERSION, desktop, host
 from agent.discovery import current_address, phone_name
@@ -19,6 +21,7 @@ from agent.host import (
     LOCAL,
     certificates,
     choose_connection,
+    other_networks,
     port_in_use,
     port_owner,
     preference,
@@ -38,8 +41,29 @@ NEW = ("Ethernet    192.168.20.18", "192.168.20.18")
 def double(**values):
     """A running server that no phone has contacted yet."""
     return Mock(
-        **{"started": True, "arrived": 0.0, "trusted": 0.0, "refused": 0.0, **values}
+        **{
+            "started": True,
+            "arrived": 0.0,
+            "trouble": lambda: None,
+            "shown": "test",
+            "visited": set(),
+            # One open listening socket, as asyncio reports it.
+            "servers": [SimpleNamespace(sockets=[Mock(fileno=lambda: 7)])],
+            **values,
+        }
     )
+
+
+def running(**values):
+    """A server double whose thread lives until the panel stops it."""
+    server = double(discovery_error=False, **values)
+
+    def run():
+        while server.should_exit is not True:
+            time.sleep(0.005)
+
+    server.run = run
+    return server
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +94,7 @@ def test_hostname_is_local_persistent_and_validated(tmp_path):
     ca = certificates(tmp_path, name)[0]
     saved = ca.read_bytes()
     remember_connection(tmp_path, *ETH, KEY)
-    assert preference(tmp_path) == (*ETH, KEY)
+    assert preference(tmp_path) == (*ETH, KEY, True)
     assert certificates(tmp_path, phone_name(tmp_path))[0].read_bytes() == saved
     (tmp_path / "phone-name.txt").write_text("outside.example")
     assert saved_connection(tmp_path) == LOCAL_ONLY
@@ -191,7 +215,7 @@ def test_panel_recovers_after_dhcp_and_restart(tmp_path, monkeypatch, tk_app):
     monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
     workers = []
 
-    def start(_store, ip, stable=False):
+    def start(_store, ip, stable=False, **_):
         assert stable
         server = double(discovery_error=False)
         stop = threading.Event()
@@ -306,7 +330,7 @@ def test_panel_waits_for_original_adapter(tmp_path, monkeypatch, tk_app):
         assert panel.pairbtn.cget("state") == "disabled"
         assert not panel.qr.cget("image")
         panel.refresh_networks(online)
-        start.assert_called_once_with(store, IP, stable=True)
+        start.assert_called_once_with(store, IP, stable=True, known=[])
         assert panel.qr.cget("image")
         panel.issue()
         assert store.pending
@@ -461,9 +485,9 @@ def test_panel_tolerates_a_brief_network_lookup_failure(tmp_path, monkeypatch, t
     monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
     starts = []
 
-    def start(_store, ip, stable=False):
+    def start(_store, ip, stable=False, **_):
         starts.append(ip)
-        return double(discovery_error=False), "https://test:8765", None
+        return running(), "https://test:8765", None
 
     monkeypatch.setattr(desktop, "create_server", start)
     root = desktop.tk.Toplevel(tk_app)
@@ -498,6 +522,7 @@ def test_panel_tolerates_a_brief_network_lookup_failure(tmp_path, monkeypatch, t
         panel.refresh_networks(dict([LOCAL_ONLY]))
         assert panel.server is None
     finally:
+        panel.stop()
         root.destroy()
     del panel, root
     gc.collect()
@@ -540,9 +565,7 @@ def phone_panel(tmp_path, monkeypatch, tk_app):
     store = Store(tmp_path)
     ca = certificates(tmp_path, phone_name(tmp_path))[0]
     remember_connection(tmp_path, *ETH, KEY)
-    server = double(discovery_error=False)
-    stop = threading.Event()
-    server.run = lambda: stop.wait(20)
+    server = running()
     monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY, ETH]))
     monkeypatch.setattr(desktop, "network_keys", lambda: {IP: KEY})
     monkeypatch.setattr(desktop, "Store", lambda: store)
@@ -554,7 +577,7 @@ def phone_panel(tmp_path, monkeypatch, tk_app):
     root.withdraw()
     panel = desktop.Panel(root, instance=Mock(requested=lambda: False))
     yield panel
-    stop.set()
+    panel.stop()
     root.destroy()
     del panel, root
     gc.collect()
@@ -569,47 +592,420 @@ def test_panel_names_the_step_that_failed(phone_panel, firewall):
         return panel.help.cget("text"), bool(panel.fixbtn.winfo_manager())
 
     normal = shown()
-    assert "Set up phone once" in normal[0] and not normal[1]
-    assert firewall.poll.call_args.args == (IP, [(6, 8765), (17, 5353)])
+    assert "Set up phone once" in normal[0] and "Safari" in normal[0] and not normal[1]
+    assert firewall.poll.call_args.args == (IP, [(6, 8765), (6, 8766), (17, 5353)])
     # Network access
     firewall.state = "missing"
     text, fix = shown()
-    assert "no rule for this copy" in text and fix
+    assert "does not yet let this copy" in text and fix
     firewall.state = "open"
     assert shown() == normal
     # Address lookup. The phone downloaded the certificate from the numeric address.
     panel.phone_reached = True
     text, fix = shown()
-    assert "blocks local names" in text and not fix
+    assert all(x in text for x in ("Safari", "Local Network", "Nearby devices"))
+    assert "clear Stable phone link" in text and not fix
+    # Another phone that uses the address says nothing about lookups.
+    server.visited.add(IP)
+    assert shown()[0] == text
     firewall.state = "blocked"
     assert "is blocking this copy" in shown()[0]
-    # Certificate. Arriving proves that neither the lookup nor the firewall is at fault.
-    server.arrived = server.refused = 10.0
-    text, fix = shown()
-    assert "refused its certificate" in text and not fix
-    server.trusted = 11.0
+    # Certificate. Arriving by name proves that the lookup and the firewall are fine.
+    server.visited.add(server.shown)
+    server.arrived = time.monotonic()
+    assert shown() == normal
+    for trouble, expected in (
+        ("refused", "does not trust its certificate"),
+        ("bypassed", "past a certificate warning, so its connection is not protected"),
+        ("unfinished", "did not finish connecting"),
+    ):
+        server.trouble = lambda trouble=trouble: (trouble, server.shown)
+        text, fix = shown()
+        assert expected in text and "do both steps on it" in text and not fix
+        # The certificate on screen belongs to the other link.
+        server.trouble = lambda trouble=trouble: (trouble, IP)
+        text, fix = shown()
+        assert IP in text and "Switch to that link" in text and not fix
+    server.trouble = lambda: None
     assert shown() == normal
 
 
-def test_setup_window_checks_its_own_port_and_reports_the_phone(phone_panel, firewall):
+def test_the_qr_returns_when_the_name_is_announced_after_all(phone_panel):
+    panel, server = phone_panel, phone_panel.server
+    panel.tick()
+    assert panel.qr.cget("image")
+    server.discovery_error = True
+    panel.tick()
+    assert not panel.qr.cget("image") and "tries again" in panel.help.cget("text")
+    assert panel.pairbtn.cget("state") == "disabled"
+    server.discovery_error = False
+    panel.tick()
+    assert panel.qr.cget("image") and not panel.qr.cget("text")
+    assert panel.pairbtn.cget("state") == "normal"
+
+
+def test_a_visit_only_excuses_the_firewall_reading_it_met(phone_panel, firewall):
+    panel, server = phone_panel, phone_panel.server
+    firewall.state = "missing"
+    panel.tick()
+    assert panel.fixbtn.winfo_manager()
+    server.arrived = time.monotonic()
+    panel.tick()
+    assert not panel.fixbtn.winfo_manager()
+    firewall.state = "blocked"
+    panel.tick()
+    assert "is blocking" in panel.help.cget("text") and panel.fixbtn.winfo_manager()
+    # The help window opens once, and closes by itself when Windows allows phones.
+    panel.fix_firewall()
+    first = panel.firewall_help
+    first.withdraw()
+    panel.fix_firewall()
+    assert panel.firewall_help is first
+    first.withdraw()
+    firewall.state = "open"
+    panel.tick()
+    assert not first.winfo_exists() and panel.firewall_help is None
+
+
+def test_setup_window_follows_each_phone_separately(phone_panel, firewall):
     panel = phone_panel
     panel.ip = "127.0.0.1"
     panel.open_or_setup()
     window = panel.setup_window
     window.withdraw()
+
+    def shown():
+        window.show_progress()
+        return window.progress.cget("text")
+
     try:
-        assert "Waiting for your phone" in window.progress.cget("text")
-        panel.check_phone_access()
-        assert (6, desktop.SETUP_PORT) in firewall.poll.call_args.args[1]
+        assert "Waiting for your phone" in shown() and "Safari" in shown()
         firewall.state = "missing"
-        window.show_progress()
-        assert "Fix firewall" in window.progress.cget("text")
+        assert "Fix firewall" in shown()
+        # Chrome on iPhone saves the file, but iPhone then never offers to install it.
+        window.download.wrong_browser = True
+        assert "Copy the address it shows into Safari" in shown()
         window.download.reached = True
-        window.show_progress()
-        assert "reached this PC" in window.progress.cget("text")
-        assert panel.phone_reached
+        assert "has the certificate" in shown() and panel.phone_reached
+        # The main window must not send the user elsewhere during the setup.
+        panel.tick()
+        assert "has not opened the dock link" not in panel.help.cget("text")
+        # The next phone starts from the beginning.
+        firewall.state = "open"
+        window.retry.invoke()
+        assert "Waiting for your phone" in shown()
     finally:
         window.destroy()
+
+
+def test_setup_window_explains_the_older_certificate(phone_panel):
+    panel = phone_panel
+    panel.ip = "127.0.0.1"
+    certificates(panel.store.folder, panel.ip)
+    panel.open_or_setup()
+    window = panel.setup_window
+    window.withdraw()
+    try:
+        assert "choose New phone" in window.progress.cget("text")
+        window.start(None)
+        window.show_progress()
+        assert "choose New phone" not in window.progress.cget("text")
+    finally:
+        window.destroy()
+
+
+WLAN = ("Wi-Fi    192.168.20.9", "192.168.20.9")
+WLAN_KEY = "c" * 32 + ":" + "d" * 32
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch, tk_app):
+    """A panel whose adapters, networks and servers the test controls."""
+    state = SimpleNamespace(
+        store=Store(tmp_path),
+        online=dict([LOCAL_ONLY, ETH]),
+        keys={IP: KEY},
+        starts=[],
+        refused=0,
+        asleep=100.0,
+    )
+    ca = certificates(tmp_path, phone_name(tmp_path))[0]
+    for address in (IP, WLAN[1], NEW[1]):
+        certificates(tmp_path, address)
+
+    def create(_store, ip, stable=False, known=(), **_):
+        server = running()
+        if state.refused:
+            # Windows still checks a new address for duplicates and refuses to use it.
+            state.refused -= 1
+            server.started, server.run = False, lambda: None
+        state.starts.append((ip, stable, list(known)))
+        return server, f"https://{'test.local' if stable else ip}:8765", ca
+
+    monkeypatch.setattr(desktop, "addresses", lambda: dict(state.online))
+    monkeypatch.setattr(desktop, "network_keys", lambda: dict(state.keys))
+    monkeypatch.setattr(desktop, "slept", lambda: state.asleep)
+    monkeypatch.setattr(desktop, "Store", lambda: state.store)
+    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "create_server", create)
+    monkeypatch.setattr(desktop, "port_in_use", lambda _ip: False)
+    monkeypatch.setattr(desktop.messagebox, "askokcancel", lambda *_a, **_k: True)
+    monkeypatch.setattr(desktop.messagebox, "showinfo", lambda *_a, **_k: None)
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+
+    def build():
+        state.panel = desktop.Panel(root)
+        return state.panel
+
+    def move(online, keys):
+        state.online, state.keys = dict([LOCAL_ONLY, *online]), keys
+        state.panel.refresh_networks(desktop.addresses())
+
+    state.build, state.move = build, move
+    yield state
+    state.panel.stop()
+    root.destroy()
+    del state.panel
+    gc.collect()
+
+
+def test_a_refused_start_is_tried_again_without_pressing_connect(desk):
+    remember_connection(desk.store.folder, *ETH, KEY)
+    desk.refused = 2
+    panel = desk.build()
+    for attempt in (1, 2):
+        panel.thread.join(2)
+        panel.tick()
+        assert panel.status.cget("text") == "Server stopped. Retrying…"
+        assert panel.pairbtn.cget("state") == "disabled"
+        assert len(desk.starts) == attempt
+        panel.refresh_networks(desktop.addresses())
+    panel.tick()
+    assert len(desk.starts) == 3 and panel.status.cget("text") == panel.url
+    # A server that runs is left alone.
+    panel.refresh_networks(desktop.addresses())
+    assert len(desk.starts) == 3
+
+
+def test_any_error_while_starting_is_shown_and_tried_again(desk, monkeypatch):
+    remember_connection(desk.store.folder, *ETH, KEY)
+    with monkeypatch.context() as patch:
+        # For example a certificate file with one wrong byte.
+        error = x509.InvalidVersion("3 is not a valid X509 version", 3)
+        patch.setattr(desktop, "create_server", Mock(side_effect=error))
+        panel = desk.build()
+        assert panel.status.cget("text") == "Could not start. Retrying…"
+        assert panel.server is None and panel.pairbtn.cget("state") == "disabled"
+    panel.refresh_networks(desktop.addresses())
+    panel.tick()
+    assert panel.server and panel.status.cget("text") == panel.url
+
+
+def test_panel_starts_afresh_after_sleep_or_a_closed_port(desk, monkeypatch):
+    remember_connection(desk.store.folder, *ETH, KEY)
+    panel = desk.build()
+    first = panel.server
+    first.config.app.state.live.frameview.enabled = False
+    first.config.app.state.live.frameview.target = (7, "Game.exe")
+    panel.tick()
+    assert len(desk.starts) == 1
+    # A window that hangs for a while is not a PC that slept.
+    panel.last_view -= 60
+    panel.next_scan = 0
+    panel.tick()
+    assert len(desk.starts) == 1
+    # Windows can fail to list its adapters while it wakes up. Do not forget the sleep.
+    desk.asleep += 60
+    with monkeypatch.context() as patch:
+        for error in (OSError, RuntimeError):
+            patch.setattr(desktop, "addresses", Mock(side_effect=error))
+            panel.tick()
+            assert len(desk.starts) == 1 and not panel.tick_error
+    panel.tick()
+    second = panel.server
+    assert first.should_exit is True and second is not first
+    # The choices for this session belong to the user, not to one server.
+    frames = second.config.app.state.live.frameview
+    assert (frames.enabled, frames.target) == (False, (7, "Game.exe"))
+    second.servers[0].sockets[0].fileno = lambda: -1
+    panel.next_scan = 0
+    panel.tick()
+    assert second.should_exit is True and panel.server is not second
+    panel.next_scan = 0
+    panel.tick()
+    assert len(desk.starts) == 3
+
+
+def test_nothing_starts_on_a_network_that_windows_has_not_named(desk):
+    """The PC can wake up elsewhere, with the same address on the same adapter."""
+    remember_connection(desk.store.folder, *ETH, KEY)
+    panel = desk.build()
+    desk.keys = {}
+    # A running server survives a short doubt.
+    panel.refresh_networks(desktop.addresses())
+    assert panel.server and len(desk.starts) == 1
+    desk.asleep += 60
+    panel.tick()
+    assert panel.server is None and len(desk.starts) == 1
+    desk.keys = {IP: "e" * 32 + ":" + "f" * 32}
+    panel.refresh_networks(desktop.addresses())
+    assert panel.server is None and len(desk.starts) == 1
+    desk.keys = {IP: KEY}
+    panel.refresh_networks(desktop.addresses())
+    assert len(desk.starts) == 2
+
+
+def test_panel_starts_afresh_after_a_standby_that_windows_does_not_count(desk):
+    """Modern Standby freezes apps for hours without counting as sleep."""
+    remember_connection(desk.store.folder, *ETH, KEY)
+    panel = desk.build()
+    first = panel.server
+    panel.last_view -= 3600
+    panel.tick()
+    assert first.should_exit is True and len(desk.starts) == 2
+    panel.tick()
+    assert len(desk.starts) == 2
+
+
+def test_sleep_is_measured_and_not_guessed():
+    before = desktop.slept()
+    time.sleep(0.3)
+    assert abs(desktop.slept() - before) < 0.2
+
+
+def test_panel_moves_between_confirmed_networks_by_itself(desk):
+    """Unplugging the cable must not need a click on the PC."""
+    remember_connection(desk.store.folder, *WLAN, WLAN_KEY, others=[(*ETH, KEY)])
+    panel = desk.build()
+    # Wi-Fi was used last, but only the cable is connected now.
+    assert desk.starts == [(IP, True, [WLAN[1]])]
+    assert panel.network.get() == ETH[0]
+    desk.move([WLAN], {WLAN[1]: WLAN_KEY})
+    assert desk.starts[1:] == [(WLAN[1], True, [IP])]
+    assert panel.network.get() == WLAN[0]
+    # Both at once: stay on the one that was chosen with Connect.
+    for _ in range(3):
+        desk.move([ETH, WLAN], {IP: KEY, WLAN[1]: WLAN_KEY})
+    assert len(desk.starts) == 2
+    # A network that was never confirmed gets nothing.
+    desk.move([WLAN], {WLAN[1]: "e" * 32 + ":" + "f" * 32})
+    assert panel.server is None and "Waiting" in panel.status.cget("text")
+    desk.move([ETH], {IP: KEY})
+    assert desk.starts[2:] == [(IP, True, [WLAN[1]])]
+
+
+def test_panel_returns_to_the_chosen_network(desk):
+    """An address link needs the cable, so Wi-Fi is only a stopgap."""
+    remember_connection(
+        desk.store.folder, *ETH, KEY, others=[(*WLAN, WLAN_KEY)], stable=False
+    )
+    both = {IP: KEY, WLAN[1]: WLAN_KEY}
+    panel = desk.build()
+    desk.move([WLAN], {WLAN[1]: WLAN_KEY})
+    assert [start[0] for start in desk.starts] == [IP, WLAN[1]]
+    # The cable shows up for a moment only. Do not cut off the phones for that.
+    desk.move([ETH, WLAN], both)
+    desk.move([WLAN], {WLAN[1]: WLAN_KEY})
+    assert len(desk.starts) == 2
+    desk.move([ETH, WLAN], both)
+    desk.move([ETH, WLAN], both)
+    assert [start[0] for start in desk.starts] == [IP, WLAN[1], IP]
+    assert panel.network.get() == ETH[0]
+    # The router gave the cable a new address in the meantime.
+    desk.move([WLAN], {WLAN[1]: WLAN_KEY})
+    for _ in range(2):
+        desk.move([NEW, WLAN], {NEW[1]: KEY, WLAN[1]: WLAN_KEY})
+    assert desk.starts[-1][0] == NEW[1]
+
+
+def test_connect_remembers_every_confirmed_network(desk):
+    folder = desk.store.folder
+    remember_connection(folder, *ETH, KEY)
+    panel = desk.build()
+    desk.online, desk.keys = (
+        dict([LOCAL_ONLY, ETH, WLAN]),
+        {IP: KEY, WLAN[1]: WLAN_KEY},
+    )
+    panel.network.set(WLAN[0])
+    panel.connect()
+    assert preference(folder) == (*WLAN, WLAN_KEY, True)
+    assert other_networks(folder) == [(*ETH, KEY)]
+    # The address link follows the same networks, and stays the chosen one.
+    panel.follow.set(False)
+    panel.connect()
+    assert desk.starts[-1] == (WLAN[1], False, [IP])
+    assert preference(folder) == (*WLAN, WLAN_KEY, False)
+    assert other_networks(folder) == [(*ETH, KEY)]
+    panel.network.set(LOCAL)
+    panel.connect()
+    assert saved_connection(folder) == LOCAL_ONLY and other_networks(folder) == []
+
+
+def test_a_network_used_only_once_is_never_joined_again(desk):
+    """Connecting in a hotel without Remember must not make H.A.L.O. serve there later."""
+    hotel = ("Wi-Fi    192.168.20.77", "192.168.20.77")
+    hotel_key = "1" * 32 + ":" + "2" * 32
+    certificates(desk.store.folder, hotel[1])
+    panel = desk.build()
+    desk.online, desk.keys = dict([LOCAL_ONLY, hotel]), {hotel[1]: hotel_key}
+    panel.network.set(hotel[0])
+    panel.remember.set(False)
+    panel.connect()
+    assert desk.starts[-1][0] == hotel[1]
+    # At home, with Remember.
+    desk.online, desk.keys = dict([LOCAL_ONLY, ETH]), {IP: KEY}
+    panel.network.set(ETH[0])
+    panel.remember.set(True)
+    panel.connect()
+    assert other_networks(desk.store.folder) == []
+    before = len(desk.starts)
+    desk.move([hotel], {hotel[1]: hotel_key})
+    assert len(desk.starts) == before and panel.server is None
+
+
+def test_damaged_network_list_is_ignored(tmp_path):
+    certificates(tmp_path, phone_name(tmp_path))
+    remember_connection(tmp_path, *ETH, KEY, others=[(*WLAN, WLAN_KEY)])
+    assert other_networks(tmp_path) == [(*WLAN, WLAN_KEY)]
+    path = tmp_path / "connection.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    for others in (
+        None,
+        5,
+        [1],
+        [["Wi-Fi    8.8.8.8", "8.8.8.8", KEY]],
+        [["Wi-Fi", WLAN[1], KEY]],
+        [[*WLAN, "short"]],
+        [[*WLAN, None]],
+    ):
+        path.write_text(json.dumps({**saved, "others": others}), encoding="utf-8")
+        assert other_networks(tmp_path) == []
+        assert preference(tmp_path) == (*ETH, KEY, True)
+
+
+def test_address_link_follows_a_new_address_and_says_so(desk):
+    remember_connection(desk.store.folder, *ETH, KEY, stable=False)
+    panel = desk.build()
+    assert desk.starts == [(IP, False, [])]
+    assert "address of this PC changed" not in panel.help.cget("text")
+    # The box shows the link in use, so pressing Connect again does not switch it.
+    assert not panel.follow.get()
+    panel.tick()
+    # Windows refuses the new address at first. The note must survive that.
+    desk.refused = 1
+    desk.move([NEW], {NEW[1]: KEY})
+    panel.thread.join(2)
+    panel.tick()
+    desk.move([NEW], {NEW[1]: KEY})
+    assert desk.starts[1:] == [(NEW[1], False, [])] * 2
+    assert "address of this PC changed" in panel.help.cget("text")
+    # Later restarts are not about a new address.
+    panel.tick()
+    desk.asleep += 60
+    panel.tick()
+    assert len(desk.starts) == 4
+    assert "address of this PC changed" not in panel.help.cget("text")
 
 
 @pytest.mark.parametrize("state", ["missing", "blocked", "shields"])

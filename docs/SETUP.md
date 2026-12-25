@@ -11,20 +11,29 @@ You need Windows 11 x64 and a phone on the same home network. Allow about ten mi
 ## 2. Choose your network
 
 1. In **Connection**, select your Ethernet or Wi-Fi adapter. Do not choose one named VMware or vEthernet.
-2. Keep **Stable phone link (.local)** checked. Check **Remember this connection at startup** if you want it every time.
+2. Keep **Stable phone link (.local)** checked. Check **Remember this connection at startup**, and answer Y when **Install.cmd** asks about Windows sign-in, so that the link returns after a restart. The first time the PC uses another network, such as Wi-Fi instead of the cable, choose that adapter and press **Connect** once. After that H.A.L.O. moves by itself.
 3. Press **Connect**. If Windows asks about network access, allow it on your private network.
 4. If **Fix firewall…** appears, open it and follow the steps.
 
 ## 3. Trust the certificate, once per phone
 
-1. Press **Set up phone** and scan the QR.
-2. Compare the name and SHA-256 fingerprint on the phone with the ones on the PC. Stop if they differ.
-3. **iPhone:** install the profile in Settings. Then turn on trust for it under **General → About → Certificate Trust Settings**.
-4. **Android:** install the file as a CA certificate in the security settings.
+Press **Set up phone** and scan the QR. If the phone shows a certificate warning, choose **New phone** on the PC and scan again.
+
+**iPhone**
+
+1. Open the link in **Safari**. If the camera opens another browser, copy the address into Safari.
+2. In Settings tap **Profile Downloaded** within eight minutes. Open the certificate's details and compare the name and SHA-256 with the PC. Install it only if they match.
+3. Turn on trust under **General → About → Certificate Trust Settings**.
+
+**Android**
+
+1. On Android 17, let Chrome use nearby devices when it asks.
+2. In Settings search for **CA certificate**, choose **Install anyway** and pick the downloaded file. Do not choose **Wi-Fi certificate**.
+3. Open **Trusted credentials → User** and compare the certificate with the PC. Remove it if it differs.
 
 ## 4. Pair
 
-1. Close the setup window and scan the QR in the main window.
+1. Close the setup window and scan the QR in the main window. On iPhone, open it in **Safari**.
 2. Add the page to the Home Screen and open it from there.
 3. On the PC, choose what this phone may do and press **New pairing code**. Enter the eight digits on the phone.
 
@@ -40,7 +49,9 @@ Start with **PC controls & apps** only. You can change access later with **Edit 
 
 ## If the phone does not connect
 
-The Windows app names the step that failed. The [README](../README.md#if-the-phone-does-not-connect) explains each one.
+If the phone cannot find the server, clear **Stable phone link**, press **Connect** and repeat steps 3 and 4 for the address shown. Some home routers need this for Android phones when the PC is on a cable. Phones that already use the .local link keep it.
+
+The [README](../README.md#if-the-phone-does-not-connect) explains every other message.
 
 ## Update or remove
 

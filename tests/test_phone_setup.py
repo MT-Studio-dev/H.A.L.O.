@@ -94,6 +94,39 @@ def test_managed_link_is_loopback_only_and_preserves_secure_pairing(tmp_path):
     assert saved_serve(tmp_path) is None
 
 
+def test_iphone_browsers_that_cannot_install_it_are_sent_to_safari(tmp_path):
+    name = phone_name(tmp_path)
+    ca = certificates(tmp_path, name)[0]
+    download = CertificateDownload("127.0.0.1", ca)
+    iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    try:
+        for _ in range(150):
+            if download.server.started:
+                break
+            time.sleep(0.04)
+        # Android names the file, but never the certificate, before installing it.
+        assert download.url.endswith(f"/HALO-{name}.cer")
+        with httpx.Client(trust_env=False) as phone:
+            favicon = f"http://{download.authority}/favicon.ico"
+            assert phone.get(favicon).status_code == 404
+            assert not download.reached and not download.wrong_browser
+            for browser in ("CriOS/160.0", "FxiOS/150.0", "EdgiOS/150.0"):
+                download.wrong_browser = False
+                page = phone.get(
+                    download.url,
+                    headers={"User-Agent": f"{iphone}{browser} Safari/604"},
+                )
+                assert page.headers["content-type"].startswith("text/plain")
+                assert "open it in Safari" in page.text
+                assert download.wrong_browser and not download.reached
+            for browser in ("Version/26.2 Mobile/15E148 Safari/604.1", "Chrome/159"):
+                download.reached = False
+                file = phone.get(download.url, headers={"User-Agent": iphone + browser})
+                assert file.content == ca.read_bytes() and download.reached
+    finally:
+        download.close()
+
+
 def test_setup_uses_a_fixed_port_and_notices_the_phone(tmp_path, monkeypatch):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

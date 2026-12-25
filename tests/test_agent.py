@@ -280,6 +280,29 @@ def test_files(dock):
     assert client.get(API + "/download", params={"name": "demo.txt"}).content == b"OK"
 
 
+def test_pairing_codes_cannot_be_guessed(dock):
+    """Eight digits are only safe because nobody gets enough attempts."""
+    store, client, _ = dock
+    code = store.issue([])
+    wrong = f"{(int(code) + 1) % 100_000_000:08}"
+
+    def attempt(visitor, digits):
+        body = {"name": "Stranger", "code": digits}
+        return visitor.post(API + "/pair", json=body).status_code
+
+    assert [attempt(client, wrong) for _ in range(6)] == [401] * 6
+    # From now on, not even the right code gets in.
+    assert attempt(client, code) == 429
+    # More addresses do not help for long either.
+    results = []
+    for number in range(2, 12):
+        address = (f"192.168.1.{number}", 50000)
+        other = TestClient(client.app, base_url=URL, headers=HEADERS, client=address)
+        results += [attempt(other, wrong) for _ in range(6)]
+    assert results.count(401) == 24 and set(results[24:]) == {429}
+    assert not store.devices()
+
+
 def test_expiry_rate_and_sensors(tmp_path, monkeypatch):
     store = Store(tmp_path)
     code = store.issue([])

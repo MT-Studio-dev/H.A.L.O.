@@ -43,6 +43,11 @@ if ($result.error -or $result.version -ne $version -or $result.page -ne 200) { t
 foreach ($key in @("started","protected","paired","revoked","telemetry","sensors","stable","permissions","services","agenda","devices","firewall","ca")) {
     if (!$result.$key) { throw "Failed check $key" }
 }
+# GitHub's runners lose multicast packets inside one PC, so a failure there proves nothing.
+if (!$result.lookup) {
+    if ($env:GITHUB_ACTIONS) { Write-Warning "The .local name was not found on this runner" }
+    else { throw "Failed check lookup" }
+}
 $checksums = foreach ($name in $files) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $release $name) -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name"

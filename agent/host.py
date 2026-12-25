@@ -4,8 +4,10 @@ import argparse
 import datetime as dt
 import ipaddress
 import json
+import logging
 import re
 import socket
+import ssl
 
 import psutil
 import uvicorn
@@ -14,14 +16,16 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from .discovery import NAME, PhoneServer, SecureServer, phone_name
+from .discovery import NAME, PhoneServer, SecureServer, event_loop, phone_name
 from .phone_setup import serve_origin
 from .server import make_app
 from .store import GRANTS, Store
 from .telemetry import VIRTUAL
 
+log = logging.getLogger(__name__)
 LOCAL = "This PC only"
 PORT = 8765
+IDENTITY = re.compile(r"[a-f0-9]{32}:[a-f0-9]{32}")
 
 
 def port_listeners(ip, port=PORT):
@@ -50,6 +54,11 @@ def port_owner(ip, port=PORT):
         except (psutil.Error, OSError):
             continue
     return None
+
+
+def listening(server):
+    """The port can close while the server around it still looks fine."""
+    return any(sock.fileno() >= 0 for group in server.servers for sock in group.sockets)
 
 
 def lan_address(ip):
@@ -82,16 +91,14 @@ def addresses():
 
 
 def preference(folder):
-    """Existing numeric links stay usable until the user chooses a stable link."""
+    """The saved label, address and network, and whether to show the .local link."""
     try:
         pref = json.loads((folder / "connection.json").read_text(encoding="utf-8"))
         label, ip = pref["label"], pref["ip"]
         name = pref.get("hostname")
         key = pref.get("network")
         if name is not None:
-            if not NAME.fullmatch(name) or not re.fullmatch(
-                r"[a-f0-9]{32}:[a-f0-9]{32}", key
-            ):
+            if not NAME.fullmatch(name) or not IDENTITY.fullmatch(key):
                 raise ValueError("Missing network identity")
             if (folder / "phone-name.txt").read_text(encoding="ascii").strip() != name:
                 raise ValueError("Phone link changed")
@@ -102,17 +109,35 @@ def preference(folder):
             and label.endswith("    " + ip)
             and (folder / "tls" / (name or ip) / "HALO-Root.cer").is_file()
         ):
-            return label, ip, key if name else None
+            known = isinstance(key, str) and IDENTITY.fullmatch(key)
+            return label, ip, key if known else None, bool(name)
     except (ValueError, KeyError, TypeError, OSError):
         pass
-    return LOCAL, "127.0.0.1", None
+    return LOCAL, "127.0.0.1", None, False
 
 
 def saved_connection(folder):
     return preference(folder)[:2]
 
 
-def remember_connection(folder, label, ip, network=None, serve=None):
+def other_networks(folder):
+    """Networks the user confirmed earlier, such as Wi-Fi when a cable is in use."""
+    try:
+        saved = json.loads((folder / "connection.json").read_text(encoding="utf-8"))
+        return [
+            (label, ip, key)
+            for label, ip, key in saved["others"]
+            if lan_address(ip)
+            and label.endswith("    " + ip)
+            and IDENTITY.fullmatch(key)
+        ]
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def remember_connection(
+    folder, label, ip, network=None, serve=None, others=(), stable=True
+):
     path = folder / "connection.json"
     if label == LOCAL and not serve:
         path.unlink(missing_ok=True)
@@ -120,7 +145,9 @@ def remember_connection(folder, label, ip, network=None, serve=None):
         temp = path.with_suffix(".tmp")
         data = {"serve": serve_origin(serve)} if serve else {"label": label, "ip": ip}
         if network:
-            data.update(hostname=phone_name(folder), network=network)
+            data.update(network=network, others=list(others))
+            if stable:
+                data["hostname"] = phone_name(folder)
         temp.write_text(json.dumps(data), encoding="utf-8")
         temp.replace(path)
 
@@ -218,24 +245,57 @@ def certificates(folder, address):
     return ca, crt, key
 
 
-def create_server(store, ip, port=PORT, *, stable=False, serve=None):
+def tls_context(certificate, key):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    return context
+
+
+def create_server(store, ip, port=PORT, *, stable=False, serve=None, known=()):
     if ip not in addresses().values():
         raise ValueError("Select an available private or VPN address")
     if serve and (ip != "127.0.0.1" or stable):
         raise ValueError("Managed HTTPS requires a loopback-only listener")
-    hostname = phone_name(store.folder) if stable and ip != "127.0.0.1" else None
-    ssl = {}
-    ca = None
+    tls = store.folder / "tls"
+
+    def link(host):
+        return f"https://{host}:{port}"
+
+    def used(host):
+        return (tls / host / "server.pem").is_file()
+
+    name = ca = None
+    files, others, secure = {}, {}, {}
+    url = serve_origin(serve) if serve else f"http://{ip}:{port}"
     if ip != "127.0.0.1":
-        ca, crt, key = certificates(store.folder, hostname or ip)
-        ssl = {"ssl_certfile": str(crt), "ssl_keyfile": str(key)}
-    url = (
-        serve_origin(serve)
-        if serve
-        else ("https" if ssl else "http") + f"://{hostname or ip}:{port}"
-    )
+        shown = name = phone_name(store.folder) if stable else None
+        shown = shown or ip
+        files[shown] = certificates(store.folder, shown)
+        # A phone may still use the other link. Keep it working once it has been set up,
+        # but never let a damaged file of that link stop this one.
+        try:
+            if stable:
+                other = ip
+            elif (store.folder / "phone-name.txt").exists():
+                other = name = phone_name(store.folder)
+            else:
+                other = None
+            if other and used(other):
+                extra = certificates(store.folder, other)
+                others[other] = tls_context(*extra[1:])
+                files[other] = extra
+        except Exception:
+            log.warning("The other phone link is not available", exc_info=True)
+        ca, certificate, key = files[shown]
+        secure = {"ssl_certfile": str(certificate), "ssl_keyfile": str(key)}
+        url = link(shown)
     config = uvicorn.Config(
-        make_app(store, url),
+        make_app(
+            store,
+            url,
+            also=[link(host) for host in files if link(host) != url],
+            elsewhere=[link(host) for host in known if host != ip and used(host)],
+        ),
         host=ip,
         port=port,
         proxy_headers=False,
@@ -244,12 +304,15 @@ def create_server(store, ip, port=PORT, *, stable=False, serve=None):
         ws="websockets-sansio",
         ws_max_size=1024,
         timeout_graceful_shutdown=3,
-        **ssl,
+        loop=event_loop,
+        **secure,
     )
-    if hostname:
-        server = PhoneServer(config, hostname)
+    if not files:
+        return uvicorn.Server(config), url, ca
+    if name in files:
+        server = PhoneServer(config, name, shown, others)
     else:
-        server = SecureServer(config) if ssl else uvicorn.Server(config)
+        server = SecureServer(config, shown, others)
     return server, url, ca
 
 

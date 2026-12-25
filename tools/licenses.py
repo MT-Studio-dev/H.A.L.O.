@@ -12,6 +12,7 @@ FILES = re.compile(r"(licen[cs]e|copying|notice|authors)", re.IGNORECASE)
 # before adding it here.
 PERMISSIVE = {
     "Apache-2.0",
+    "Apache-2.0 OR BSD-2-Clause",
     "Apache-2.0 OR BSD-3-Clause",
     "BSD",
     "BSD-2-Clause",
@@ -42,12 +43,35 @@ STATED = {
 }
 
 
-def python_packages():
-    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
-        name, _, pinned = line.partition("==")
-        if not pinned:
-            continue
+def plain(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def bundled(exe):
+    """Packages inside the built program, including any that nobody asked for."""
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(exe))
+    modules = {
+        name.split(".")[0]
+        for entry in archive.toc
+        if entry.lower().endswith(".pyz")
+        for name in archive.open_embedded_archive(entry).toc
+    }
+    owners = metadata.packages_distributions()
+    return {owner for module in modules for owner in owners.get(module, [])}
+
+
+def python_packages(exe=None):
+    lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    pins = dict(line.split("==") for line in lines if "==" in line)
+    known = {plain(name) for name in pins}
+    extra = (
+        sorted(name for name in bundled(exe) if plain(name) not in known) if exe else []
+    )
+    for name in [*pins, *extra]:
         package = metadata.distribution(name)
+        pinned = pins.get(name, package.version)
         if package.version != pinned:
             raise SystemExit(f"Install the pinned {name} {pinned} first")
         info = package.metadata
@@ -94,8 +118,8 @@ def runtime():
     yield "Tcl/Tk", "8.6", "BSD", tk
 
 
-def collect():
-    items = [*runtime(), *python_packages(), *web_packages()]
+def collect(exe=None):
+    items = [*runtime(), *python_packages(exe), *web_packages()]
     problems = []
     for name, _version, license, texts in items:
         if CONDITIONS.get(name, license) != license:
@@ -123,8 +147,9 @@ def render(items):
 
 
 if __name__ == "__main__":
-    found = collect()
-    target = Path(sys.argv[1]) / "THIRD-PARTY-NOTICES.txt"
+    folder = Path(sys.argv[1])
+    found = collect(folder / "HALO.exe")
+    target = folder / "THIRD-PARTY-NOTICES.txt"
     target.write_text(render(found), encoding="utf-8")
     print(f"Wrote notices for {len(found)} components.")
     for package, license in CONDITIONS.items():

@@ -1,5 +1,6 @@
 """Check how firewall rules are read, using plain objects instead of this PC's rules."""
 
+import base64
 import subprocess
 from types import SimpleNamespace
 
@@ -94,21 +95,29 @@ def test_check_restarts_for_a_new_address_and_survives_failure(monkeypatch):
     assert seen == ["one", "bad", "two"]
 
 
-def test_copied_command_is_valid_and_narrow():
-    command = fix_command(r"C:\it's here\HALO.exe")
+@pytest.mark.parametrize(
+    "program", [r"C:\it's here\HALO.exe", "C:\\Manu\u2019s apps\\HALO [1]\\HALO.exe"]
+)
+def test_copied_command_is_valid_and_narrow(tmp_path, program):
+    command = fix_command(program)
     assert "-Profile Private" in command and "-RemoteAddress LocalSubnet" in command
+    # Only parse it. Running it would change this PC's firewall.
+    file = tmp_path / "command.ps1"
+    file.write_text(command, encoding="utf-8-sig")
     script = (
-        "$errors = $null; "
-        "$null = [Management.Automation.Language.Parser]::ParseInput("
-        "[Console]::In.ReadToEnd(), [ref]$null, [ref]$errors); $errors.Count"
+        "$tokens = $errors = $null; "
+        "$parsed = [Management.Automation.Language.Parser]::ParseFile("
+        f"'{file}', [ref]$tokens, [ref]$errors); "
+        "$path = $parsed.EndBlock.Statements[0].Right.Expression.Value; "
+        "$bytes = [Text.Encoding]::UTF8.GetBytes($path); "
+        '"$($errors.Count) $([Convert]::ToBase64String($bytes))"'
     )
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-Command", script],
-        input=command,
         capture_output=True,
         text=True,
         timeout=40,
         check=True,
     )
-    assert result.stdout.strip() == "0"
-    assert "$halo = 'C:\\it''s here\\HALO.exe';".replace("\\\\", "\\") in command
+    errors, path = result.stdout.split()
+    assert errors == "0" and base64.b64decode(path).decode() == program

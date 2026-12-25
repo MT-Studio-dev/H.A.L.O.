@@ -1,13 +1,13 @@
 // Cache only the app shell. No API data, commands or transfers are stored.
 const cacheId = 'halo-shell-v1'
+const assets = (html) => [...html.matchAll(/(?:href|src)="(\/assets\/[^"]+)"/g)].map((m) => m[1])
 self.addEventListener('install', (e) =>
   e.waitUntil(
     (async () => {
       const cache = await caches.open(cacheId)
       const page = await fetch('/', { cache: 'reload' })
       if (!page.ok) throw Error('Offline')
-      const html = await page.clone().text()
-      const files = [...html.matchAll(/(?:href|src)="(\/assets\/[^"]+)"/g)].map((m) => m[1])
+      const files = assets(await page.clone().text())
       await cache.addAll([...files, '/icon-192.png', '/icon-180.png', '/manifest.webmanifest'])
       await cache.put('/', page)
       await self.skipWaiting()
@@ -30,7 +30,12 @@ self.addEventListener('fetch', (e) => {
       // Asset names change with their content, so a saved copy is always current.
       if (saved && u.pathname.startsWith('/assets/')) return saved
       const network = fetch(e.request).then(async (r) => {
-        if (r.ok) await cache.put(e.request, r.clone())
+        if (!r.ok) return r
+        // Without its files, a saved page stays blank. Save those of a new version first.
+        if (u.pathname === '/')
+          for (const file of assets(await r.clone().text()))
+            if (!(await cache.match(file))) await cache.add(file)
+        await cache.put(e.request, r.clone())
         return r
       })
       if (!saved) return network.catch(() => Response.error())

@@ -128,6 +128,18 @@ def check():
                     panel.show_sensors()
                     panel.sensor_panel.withdraw()
                     name = phone_name(Path(folder))
+                    from zeroconf import AddressResolverIPv4, Zeroconf
+
+                    from agent.discovery import PhoneServer
+
+                    # Look the link up as a phone would, but only inside this PC.
+                    link = PhoneServer(panel.server.config, name)
+                    link.announce()
+                    with Zeroconf(interfaces=["127.0.0.1"]) as phone:
+                        results["lookup"] = AddressResolverIPv4(name + ".").request(
+                            phone, 3000
+                        )
+                    link.discovery.close()
                     first = certificates(Path(folder), name)[0].read_bytes()
                     from agent.firewall import MDNS, TCP, UDP, inspect
                     from agent.host import PORT, addresses

@@ -1,56 +1,288 @@
-import { createServer, request, type ServerResponse } from 'node:http'
+import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, expect } from '@playwright/test'
+
+// Stands between the phone and the test agent. It can go silent like a sleeping PC, and
+// rename the script like an update of H.A.L.O.
+async function sleepyPC() {
+  const pc = { url: '', asleep: false, updated: false, held: [] as (() => void)[], close: () => {} }
+  const proxy = createServer((req, res) => {
+    const answer = () => {
+      // The agent only accepts its own address. Everything these tests load is a plain GET.
+      const headers = { ...req.headers, host: '127.0.0.1:18765', 'accept-encoding': 'identity' }
+      delete headers.origin
+      // The agent does not know about the pretended update and would answer "not modified".
+      delete headers['if-none-match']
+      delete headers['if-modified-since']
+      const path = req.url!.replace('-updated.js', '.js')
+      const upstream = request(
+        { host: '127.0.0.1', port: 18765, path, method: req.method, headers },
+        async (r) => {
+          const parts: Buffer[] = []
+          for await (const part of r) parts.push(part)
+          let body = Buffer.concat(parts)
+          if (pc.updated && req.url === '/')
+            body = Buffer.from(
+              body.toString().replace(/(src="\/assets\/[^"]+)\.js"/, '$1-updated.js"'),
+            )
+          delete r.headers['content-length']
+          res.writeHead(r.statusCode!, r.headers)
+          res.end(body)
+        },
+      )
+      upstream.on('error', () => res.destroy())
+      upstream.end()
+    }
+    if (pc.asleep) pc.held.push(answer)
+    else answer()
+  })
+  await new Promise<void>((ready) => proxy.listen(0, '127.0.0.1', ready))
+  pc.url = 'http://127.0.0.1:' + (proxy.address() as AddressInfo).port + '/'
+  pc.close = () => {
+    proxy.closeAllConnections()
+    proxy.close()
+  }
+  return pc
+}
 
 test('the saved app opens while the PC accepts connections but never answers', async ({
   page,
   context,
 }) => {
-  // Stand between the phone and the test agent, then go silent like a sleeping PC.
-  let asleep = false
-  const held: ServerResponse[] = []
-  const proxy = createServer((req, res) => {
-    if (asleep) {
-      held.push(res)
-      return
-    }
-    // The agent only accepts its own address. Everything this test loads is a plain GET.
-    delete req.headers.origin
-    const upstream = request(
-      {
-        host: '127.0.0.1',
-        port: 18765,
-        path: req.url,
-        method: req.method,
-        headers: { ...req.headers, host: '127.0.0.1:18765' },
-      },
-      (r) => {
-        res.writeHead(r.statusCode!, r.headers)
-        r.pipe(res)
-      },
-    )
-    upstream.on('error', () => res.destroy())
-    req.pipe(upstream)
-  })
-  await new Promise<void>((ready) => proxy.listen(0, '127.0.0.1', ready))
-  const url = 'http://127.0.0.1:' + (proxy.address() as AddressInfo).port + '/'
+  const pc = await sleepyPC()
   try {
-    await page.goto(url)
+    await page.goto(pc.url)
     await expect(page.locator('.brand')).toBeVisible()
     await page.waitForFunction(() => !!navigator.serviceWorker.controller)
-    asleep = true
+    pc.asleep = true
     const reopened = await context.newPage()
-    reopened.goto(url).catch(() => {})
+    reopened.goto(pc.url).catch(() => {})
     await expect(reopened.locator('.brand')).toBeVisible({ timeout: 9000 })
-    expect(held.length).toBeGreaterThan(0)
+    expect(pc.held.length).toBeGreaterThan(0)
     // The network is still preferred as soon as the PC answers again.
-    asleep = false
-    held.forEach((res) => res.destroy())
+    pc.asleep = false
+    pc.held.splice(0).forEach((answer) => answer())
     await reopened.reload()
     await expect(reopened.getByLabel('One-time code')).toBeVisible()
   } finally {
-    held.forEach((res) => res.destroy())
-    proxy.closeAllConnections()
-    proxy.close()
+    pc.close()
   }
+})
+
+test('the saved app survives an update that arrives while the PC wakes up', async ({
+  page,
+  context,
+}) => {
+  const pc = await sleepyPC()
+  const open = async () => {
+    const reopened = await context.newPage()
+    reopened.goto(pc.url).catch(() => {})
+    await expect(reopened.locator('.brand')).toBeVisible({ timeout: 9000 })
+  }
+  const savedPage = () =>
+    page.evaluate(async () => (await (await caches.match('/'))!.text()).includes('-updated.js'))
+  try {
+    await page.goto(pc.url)
+    await expect(page.locator('.brand')).toBeVisible()
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    // The phone gives up waiting and opens the saved app. Then the new page arrives.
+    pc.asleep = pc.updated = true
+    await open()
+    pc.asleep = false
+    pc.held.splice(0).forEach((answer) => answer())
+    await expect.poll(savedPage, { timeout: 5000 }).toBe(true)
+    // Nobody has opened the new page yet. It must still work without the PC.
+    pc.asleep = true
+    await open()
+  } finally {
+    pc.close()
+  }
+})
+
+test.describe(() => {
+  // WebKit hides requests from page.route once a service worker controls the page.
+  test.use({ serviceWorkers: 'block' })
+
+  test('a dock that lost its PC offers the other link and returns quickly when the phone wakes', async ({
+    page,
+  }) => {
+    const other = 'https://halo-1234abcd.local:8765'
+    let reachable = true
+    let tries = 0
+    await page.route('**/api/v1/status', async (route) => {
+      tries++
+      if (!reachable) return route.abort()
+      const reply = await route.fetch()
+      if (!reply.ok()) return route.fulfill({ response: reply })
+      // The real agent lists its HTTPS links. The page must ignore anything else.
+      const links = [other, 'http://plain.test:8765', 'javascript:alert(1)', 7]
+      await route.fulfill({ response: reply, json: { ...(await reply.json()), links } })
+    })
+    await page.goto('/')
+    await page.getByLabel('One-time code').fill('12345678')
+    await page.getByRole('button', { name: 'Pair display' }).click()
+    const mute = page.getByRole('button', { name: 'Mute', exact: true })
+    await expect(mute).toBeEnabled({ timeout: 12000 })
+
+    // Reopening the page away from the PC shows the saved app and a way out.
+    reachable = false
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'PC offline' })).toBeVisible({ timeout: 12000 })
+    await expect(page.getByRole('link')).toHaveCount(1)
+    await expect(page.getByRole('link')).toHaveAttribute('href', other)
+
+    // While it stays visible, the page never waits longer than five seconds.
+    await page.waitForTimeout(9000)
+    const before = tries
+    await page.waitForTimeout(5500)
+    expect(tries).toBeGreaterThan(before)
+
+    // Unlocking the phone starts over at once, whatever the wait was by then.
+    const show = (state: string) =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, 'hidden', {
+          configurable: true,
+          get: () => value === 'hidden',
+        })
+        document.hasFocus = () => value !== 'hidden'
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, state)
+    await show('hidden')
+    const asleep = tries
+    await page.waitForTimeout(6000)
+    expect(tries).toBe(asleep)
+    reachable = true
+    await show('visible')
+    await expect(mute).toBeEnabled({ timeout: 2500 })
+  })
+
+  test('only a page on the .local link suggests to give up that link', async ({ page }) => {
+    const offline = page.getByRole('heading', { name: 'PC offline' })
+    const hint = page.getByText('clear Stable phone link on the PC')
+    await page.route('**/api/**', (route) => route.abort())
+    await page.goto('/')
+    await expect(offline).toBeVisible({ timeout: 12000 })
+    await expect(hint).toHaveCount(0)
+
+    // Nobody in this test answers for a .local name, so hand out the page of the test agent.
+    await page.route('http://halo-1234abcd.local/**', async (route) => {
+      const { pathname } = new URL(route.request().url())
+      if (pathname.startsWith('/api/')) return route.abort()
+      await route.fulfill({ response: await page.request.get(pathname) })
+    })
+    await page.goto('http://halo-1234abcd.local/')
+    await expect(offline).toBeVisible({ timeout: 12000 })
+    await expect(hint).toBeVisible()
+  })
+
+  test('a request from before a network change does not hold up the next one', async ({ page }) => {
+    let stuck = false
+    await page.route('**/api/v1/status', (route) => {
+      // A connection through the old network never answers.
+      if (!stuck) return route.continue()
+    })
+    await page.goto('/')
+    await page.getByLabel('One-time code').fill('12345678')
+    await page.getByRole('button', { name: 'Pair display' }).click()
+    const mute = page.getByRole('button', { name: 'Mute', exact: true })
+    await expect(mute).toBeEnabled({ timeout: 12000 })
+    stuck = true
+    const fire = (name: string) => page.evaluate((n) => window.dispatchEvent(new Event(n)), name)
+    await fire('offline')
+    await expect(mute).toBeDisabled()
+    await page.waitForTimeout(3000)
+    stuck = false
+    await fire('online')
+    await expect(mute).toBeEnabled({ timeout: 4000 })
+  })
+
+  test('a phone that never says it was unlocked still reconnects', async ({ page }) => {
+    // Seen on an iPhone: a Home Screen app stayed on Reconnecting after a longer lock.
+    await page.goto('/')
+    await page.getByLabel('One-time code').fill('12345678')
+    await page.getByRole('button', { name: 'Pair display' }).click()
+    const mute = page.getByRole('button', { name: 'Mute', exact: true })
+    await expect(mute).toBeEnabled({ timeout: 12000 })
+    const set = (hidden: boolean, focus: boolean, tell: boolean) =>
+      page.evaluate(
+        ([hidden, focus, tell]) => {
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+          document.hasFocus = () => focus
+          if (tell) document.dispatchEvent(new Event('visibilitychange'))
+        },
+        [hidden, focus, tell],
+      )
+    // 1. The page is visible again, but no event says so.
+    await set(true, false, true)
+    await expect(mute).toBeDisabled()
+    await set(false, true, false)
+    await expect(mute).toBeEnabled({ timeout: 4000 })
+    // 2. The page still counts as hidden, although it has the focus.
+    await set(true, false, true)
+    await expect(mute).toBeDisabled()
+    await set(true, true, false)
+    await expect(mute).toBeEnabled({ timeout: 4000 })
+    // 3. Neither is known. Then nothing happens until somebody taps the screen.
+    await set(true, false, true)
+    await expect(mute).toBeDisabled()
+    await page.waitForTimeout(3000)
+    await expect(mute).toBeDisabled()
+    await page.locator('.dock').tap({ position: { x: 5, y: 5 } })
+    await expect(mute).toBeEnabled({ timeout: 4000 })
+  })
+
+  test('unlocking the phone after a while sends one request and drops an old one', async ({
+    page,
+  }) => {
+    let tries = 0
+    let wait = 0
+    await page.route('**/api/v1/status', async (route) => {
+      tries++
+      await new Promise((done) => setTimeout(done, wait))
+      await route.continue().catch(() => {})
+    })
+    await page.goto('/')
+    await page.getByLabel('One-time code').fill('12345678')
+    await page.getByRole('button', { name: 'Pair display' }).click()
+    const mute = page.getByRole('button', { name: 'Mute', exact: true })
+    await expect(mute).toBeEnabled({ timeout: 12000 })
+    // The clock jumps ahead, as it does for a page that was frozen.
+    const sleep = (event: string) =>
+      page.evaluate((name) => {
+        const now = Date.now
+        Date.now = () => now() + 60000
+        if (name) window.dispatchEvent(new Event(name))
+      }, event)
+    const fire = (name: string) => page.evaluate((n) => window.dispatchEvent(new Event(n)), name)
+
+    // The event comes first. The page then notices the jump while its request is on its way.
+    await fire('pagehide')
+    await expect(mute).toBeDisabled()
+    wait = 1500
+    tries = 0
+    await sleep('pageshow')
+    await expect(mute).toBeEnabled({ timeout: 5000 })
+    expect(tries).toBe(1)
+
+    // No event comes, and the request from before the lock never gets an answer.
+    wait = 60000
+    tries = 0
+    await fire('offline')
+    await expect.poll(() => tries, { timeout: 4000 }).toBe(1)
+    wait = 0
+    await sleep('')
+    await expect(mute).toBeEnabled({ timeout: 4000 })
+  })
+
+  test('an unpaired page asks for a code without asking the PC every second', async ({ page }) => {
+    let tries = 0
+    page.on('request', (r) => {
+      if (r.url().endsWith('/status')) tries++
+    })
+    await page.goto('/')
+    await expect(page.getByLabel('One-time code')).toBeVisible({ timeout: 12000 })
+    const before = tries
+    await page.waitForTimeout(4000)
+    expect(tries).toBe(before)
+  })
 })

@@ -123,11 +123,11 @@ if __name__ == "__main__":
             if code == "12345678":
                 return store.add(name, ["control", "power", "integrations"])
 
-        # Both mobile suites connect from the same loopback address. Allow one
-        # test pairing per browser context without changing the global cap.
+        # Both mobile suites pair once per browser context, all from the same address.
+        # test_agent.py covers the real limits.
         rate = store.rate
         store.rate = lambda key, limit, interval: rate(
-            key, 30 if key == "pair:127.0.0.1" else limit, interval
+            key, 100 if key.startswith("pair") else limit, interval
         )
         store.redeem = redeem
 
