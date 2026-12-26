@@ -9,37 +9,13 @@ from wakeonlan import send_magic_packet
 
 from .agenda import watch_agenda
 from .devices import Broker, Home
+from .obs import obs
 from .pcs import watch_pcs
-from .sensors import fps_file_sample, hardware, local_hardware
+from .sensors import LIBRE, fps_file_sample, hardware, local_hardware
 from .weather import Coordinates, Forecasts
 from .workspace import watch_workspace
 
 log = logging.getLogger(__name__)
-
-
-def obs(cfg, action):
-    import obsws_python as obsws
-
-    client = obsws.ReqClient(
-        host=cfg.get("host", "127.0.0.1"),
-        port=cfg.get("port", 4455),
-        password=cfg["password"],
-        timeout=3,
-    )
-    try:
-        if action == "status":
-            return {
-                "recording": client.get_record_status().output_active,
-                "streaming": client.get_stream_status().output_active,
-            }
-        {
-            "recordStart": client.start_record,
-            "recordStop": client.stop_record,
-            "streamStart": client.start_stream,
-            "streamStop": client.stop_stream,
-        }[action]()
-    finally:
-        client.disconnect()
 
 
 class Integrations:
@@ -47,7 +23,7 @@ class Integrations:
         self.cfg = cfg
         self.data = {"services": {}, "sensors": {}, "home": {}}
         self.hw = {}
-        self.fps_status = ""
+        self.fps_status = self.hint = ""
         self.providers = frozenset()
         self.forecasts = Forecasts()
         self.place = None
@@ -116,9 +92,23 @@ class Integrations:
                     return hardware(response.raise_for_status().json())
 
                 async def local_sensors():
-                    if self.providers:
-                        return await asyncio.to_thread(local_hardware, self.providers)
-                    return {}
+                    if not self.providers:
+                        self.hint = ""
+                        return {}
+                    found = await asyncio.to_thread(local_hardware, self.providers)
+                    if "librehardwaremonitor.exe" in self.providers and not found:
+                        # Since version 0.9.5 it only answers through its own web server.
+                        try:
+                            answer = await http.get(LIBRE)
+                            found = hardware(answer.raise_for_status().json())
+                        except (httpx.HTTPError, ValueError, AttributeError):
+                            self.hint = (
+                                "LibreHardwareMonitor is running. In its window choose "
+                                "Options → Remote Web Server → Run."
+                            )
+                            return {}
+                    self.hint = ""
+                    return found
 
                 async def fps():
                     file = cfg.get("fps_file")

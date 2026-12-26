@@ -279,8 +279,10 @@ test.describe(() => {
       tasks: [{ id: 1, text: 'Not yours', due: '', done: false }],
       hosts: [{ name: 'Trap', url: 'https://example.com' }],
       hour24: true,
+      showWeather: false,
     }
-    const list = [null, 5, look].map((entry) => ({
+    // The last one was never changed, only its phone has another clock and an older version.
+    const list = [null, 5, look, { hour24: true, awake: false }].map((entry) => ({
       own: false,
       name: 'Odd',
       saved: 0,
@@ -295,7 +297,8 @@ test.describe(() => {
     await by(page, 'Show the dock').click()
     await expect(page.locator('.tile')).toHaveCount(4)
     const after = await page.evaluate(() => localStorage.getItem('halo-settings'))
-    expect(JSON.parse(after!)).toEqual({ ...JSON.parse(before!), hour24: true })
+    const taken = { hour24: true, showWeather: false }
+    expect(JSON.parse(after!)).toEqual({ ...JSON.parse(before!), ...taken })
     await page.reload()
     await expect(page.locator('.tile')).toHaveCount(4)
   })

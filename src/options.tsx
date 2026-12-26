@@ -633,7 +633,7 @@ export function Devices() {
 }
 
 export function LayoutEditor() {
-  const { s, layout, layoutKey, update, land, data } = useDock()
+  const { s, layout, layoutKey, update, land, data, info } = useDock()
   const other = s.profile + (land ? 'Portrait' : 'Landscape')
   const save = (v: typeof layout) => update({ layouts: { ...s.layouts, [layoutKey]: v } })
   function move(i: number, j: number) {
@@ -703,10 +703,10 @@ export function LayoutEditor() {
             ))}
         </select>
       </label>
-      <button onClick={() => save(s.layouts[other] || defaultLayout(s.profile))}>
+      <button onClick={() => save(s.layouts[other] || defaultLayout(s.profile, info.fps))}>
         Copy from {land ? 'portrait' : 'landscape'}
       </button>
-      <button onClick={() => save(defaultLayout(s.profile))}>Reset this layout</button>
+      <button onClick={() => save(defaultLayout(s.profile, info.fps))}>Reset this layout</button>
     </div>
   )
 }
@@ -823,7 +823,10 @@ export function Options({ wake }: { wake: string }) {
           {toggle('shift', 'Shift standby clock slightly')}
           {toggle('motion', 'Animations')}
           {s.motion && calm.matches && (
-            <small>Reduce Motion is on in this phone’s settings, so nothing moves.</small>
+            <small>
+              Nothing moves because this phone asks for it: Reduce Motion on iPhone, Remove
+              animations on Android.
+            </small>
           )}
           <label>
             Enter standby after

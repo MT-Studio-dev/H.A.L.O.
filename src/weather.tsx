@@ -217,7 +217,11 @@ function Picker({ done }: { done: () => void }) {
         </label>
         <small>
           Open-Meteo receives the city search and selected coordinates. Choosing a city turns off
-          automatic location.
+          automatic location. Place names by{' '}
+          <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">
+            GeoNames
+          </a>
+          .
         </small>
         <button className="primary" disabled={!live || busy || query.trim().length < 2}>
           <Search />
@@ -441,6 +445,10 @@ export function WeatherPanel() {
         Weather by{' '}
         <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">
           Open-Meteo
+        </a>{' '}
+        · Rounded ·{' '}
+        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">
+          CC BY 4.0
         </a>{' '}
         · Air quality from CAMS via Open-Meteo. Forecasts refresh every 15 minutes.
       </small>

@@ -1,7 +1,8 @@
 {
   "name": "halo-dock",
-  "version": "0.3.0-dev.6",
-  "description": "H.A.L.O. by MT Studio",
+  "version": "0.3.0-rc.2",
+  "description": "H.A.L.O. by MT Studio: your phone as a desk display and remote control for your Windows PC",
+  "license": "MIT",
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "test": "playwright test",

@@ -46,9 +46,15 @@ export function Digits({ text }: { text: string }) {
   )
 }
 
-/** The trend line glides on to a new reading, and the dot at its end keeps to it. `tail` has the
-    heights of the last two points in percent. */
-export function useGlide(on: boolean, start: number, end: number, tail: number[]) {
+/** The trend line glides on to a new reading, and the dot at its end keeps to it. `last` is the time
+    of the reading before, `tail` has the heights of both in percent. */
+export function useGlide(
+  on: boolean,
+  start: number,
+  end: number,
+  last: number | undefined,
+  tail: number[],
+) {
   const line = useRef<SVGSVGElement>(null)
   const tip = useRef<HTMLElement>(null)
   const before = useRef<{ start: number; end: number } | null>(null)
@@ -56,8 +62,10 @@ export function useGlide(on: boolean, start: number, end: number, tail: number[]
     const old = before.current
     before.current = { start, end }
     const pause = old ? end - old.end : 0
-    // Not after a gap or another range, only from one reading to the next.
-    if (!on || !old || pause <= 0 || pause > 6000 || start < old.start || still()) return
+    // Only from one reading to the next. Not after a gap or another range, and not when several
+    // come together after an interruption, because the dot would leave the line.
+    if (!on || !old || old.end !== last || pause <= 0 || pause > 6000) return
+    if (start < old.start || still()) return
     const span = old.end - old.start
     if (span <= 0 || start - old.start > 6000) return
     const from =

@@ -16,4 +16,5 @@ draw.ellipse((645, 199, 831, 385), fill="#08151c")
 draw.ellipse((677, 231, 799, 353), fill="#5af0ce")
 for size in (180, 192, 512):
     img.resize((size, size), Image.Resampling.LANCZOS).save(dest / f"icon-{size}.png")
-img.save(dest / "halo.ico", sizes=[(16, 16), (32, 32), (64, 64), (256, 256)])
+sizes = [(size, size) for size in (16, 24, 32, 48, 64, 256)]
+img.save(dest / "halo.ico", sizes=sizes)

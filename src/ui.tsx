@@ -43,6 +43,7 @@ import {
 } from 'lucide-react'
 import {
   fmt,
+  hottest,
   minutes,
   labels,
   units,
@@ -192,7 +193,7 @@ export function Profiles() {
   const { s, select, data } = useDock()
   const desc = [
     'Clock, system load and shortcuts',
-    'GPU, thermals and frame rate',
+    'Graphics and temperatures first',
     'All your PCs at a glance',
     'Service health and GitHub activity',
     'Focus timer, tasks and music',
@@ -297,7 +298,7 @@ export function Spark({
           .map((p) => p.y * 2)
       : []
   // Over six minutes, one reading is not even two pixels.
-  const [line, tip] = useGlide(full && limit <= 30, start, end, tail)
+  const [line, tip] = useGlide(full && limit <= 30, start, end, history.at(-2)?.time, tail)
   if (nums.length < 2)
     return (
       <div className="noSpark">
@@ -652,7 +653,8 @@ const pcStates: Record<string, string> = {
 function PC({ name, pc, here = false }: { name: string; pc: OtherPC; here?: boolean }) {
   const { s, hot } = useDock()
   const on = pc.state === 'Live'
-  const temp = Math.max(pc.cpuTemp ?? -1, pc.gpuTemp ?? -1)
+  // The row of this PC names the same part as the alert.
+  const temp = pc[hottest(pc, here ? hot : {})] ?? -1
   const warm = here ? hot.cpuTemp || hot.gpuTemp : temp >= s.alert
   const readings: [string, number | undefined, string][] = [
     ['CPU', pc.cpu, '%'],

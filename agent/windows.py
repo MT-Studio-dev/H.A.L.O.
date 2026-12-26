@@ -3,6 +3,7 @@ import ctypes
 import io
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -81,10 +82,39 @@ def outputs():
         }
 
 
+@contextmanager
+def outside():
+    """Programs that start in here leave the files of H.A.L.O. alone.
+
+    PyInstaller makes Windows look for DLLs in our folder, and every program we start inherits
+    that. OBS would then use our C++ runtime, and a file in use stops the next update.
+    """
+    kernel = ctypes.windll.kernel32
+    kernel.SetDllDirectoryW(None)
+    try:
+        yield
+    finally:
+        if own := getattr(sys, "_MEIPASS", None):
+            kernel.SetDllDirectoryW(own)
+
+
+def environment():
+    """Without the entries of PyInstaller. Python programs would take our Tcl for their own."""
+    own = getattr(sys, "_MEIPASS", "\0")
+    parts = {
+        name: [part for part in value.split(os.pathsep) if not part.startswith(own)]
+        for name, value in os.environ.items()
+    }
+    return {name: os.pathsep.join(kept) for name, kept in parts.items() if kept}
+
+
 def command(action, value, apps):
     if action == "launch":
         path = apps[value]
-        subprocess.Popen([str(path)], cwd=path.parent, close_fds=True)
+        with outside():
+            subprocess.Popen(
+                [str(path)], cwd=path.parent, env=environment(), close_fds=True
+            )
     elif action == "lock":
         if not ctypes.windll.user32.LockWorkStation():
             raise OSError()
@@ -138,8 +168,20 @@ def capture():
     return jpeg(ImageGrab.grab(all_screens=True), 4096)
 
 
+media_manager = None
+
+
 async def media_session():
-    return (await Media.request_async()).get_current_session()
+    # Windows keeps almost 3 KB for every manager a program asks for, even after
+    # its release. Every two seconds that was over 100 MB a day, so keep one.
+    global media_manager
+    if media_manager is None:
+        media_manager = await Media.request_async()
+    try:
+        return media_manager.get_current_session()
+    except (OSError, RuntimeError):
+        media_manager = None
+        raise
 
 
 async def media_control(action):

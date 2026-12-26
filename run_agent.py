@@ -1,4 +1,4 @@
-"""Entry point for the portable Windows executable."""
+"""Entry point of HALO.exe."""
 
 import os
 import sys
@@ -156,7 +156,7 @@ def check():
                     from agent.host import PORT, addresses
 
                     results["firewall"] = all(
-                        inspect(ip, [(TCP, PORT), (UDP, MDNS)])[0]
+                        inspect(ip, [(TCP, PORT), (UDP, MDNS)])
                         for ip in addresses().values()
                     )
                     results.update(
@@ -196,8 +196,6 @@ if __name__ == "__main__":
     else:
         import argparse
 
-        from agent.desktop import main
-
         parser = argparse.ArgumentParser()
         parser.add_argument(
             "--ip", help="Bind to one existing private or VPN interface"
@@ -205,5 +203,21 @@ if __name__ == "__main__":
         parser.add_argument(
             "--adapter", help="Require this adapter for the selected IP"
         )
+        parser.add_argument(
+            "--tray", action="store_true", help="Start without opening the window"
+        )
+        parser.add_argument(
+            "--quit",
+            action="store_true",
+            help="End the running copy, for example before an update",
+        )
         args = parser.parse_args()
-        main(args.ip, args.adapter)
+        if args.quit:
+            from agent.instance import end_running
+            from agent.store import DATA
+
+            sys.exit(0 if end_running(DATA) else 1)
+
+        from agent.desktop import main
+
+        main(args.ip, args.adapter, args.tray)

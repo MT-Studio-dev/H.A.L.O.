@@ -42,7 +42,7 @@ test('nothing moves when the phone or the user asks for that', async ({ page }) 
   await by(page, 'Dock').click()
   expect(await moving(page)).toBe(0)
   await by(page, 'Settings').click()
-  await expect(page.getByText('Reduce Motion is on')).toBeVisible()
+  await expect(page.getByText('Nothing moves because')).toBeVisible()
 })
 
 test('without animations, numbers and rings show each reading at once', async ({ page }) => {
@@ -307,6 +307,39 @@ test('a reminder and the alert share the header and cover nothing', async ({
   expect(over[1]).toBeLessThanOrEqual(0)
 })
 
+/** The worst that can be seen of the chart for a while: how far it jumps ahead, how far its dot is
+    from the line, and what is missing at the left edge. */
+const watchChart = (page: Page, time: number) =>
+  page.evaluate(
+    (time) =>
+      new Promise<{ way: number; dot: number; gap: number }>((done) => {
+        const worst = { way: 0, dot: 0, gap: 0 }
+        const end = performance.now() + time
+        const look = () => {
+          const chart = document.querySelector('.chart')!.getBoundingClientRect(),
+            svg = document.querySelector('.chart .spark')!,
+            { a, e } = new DOMMatrix(getComputedStyle(svg).transform)
+          const line = svg.querySelector('g:last-of-type polyline')!.getAttribute('points')!
+          const points = line.split(' ').map((p) => {
+            const [x, y] = p.split(',').map(Number)
+            return [a * (x / 300) * chart.width + e, (y / 50) * chart.height]
+          })
+          // Where the line meets the right edge of the chart right now.
+          const n = points.findIndex(([x]) => x >= chart.width)
+          const [from, to] = points.slice(n < 0 ? -2 : n - 1)
+          const height = from[1] + ((to[1] - from[1]) * (chart.width - from[0])) / (to[0] - from[0])
+          const dot = document.querySelector('.chart .tip')!.getBoundingClientRect().top - chart.top
+          worst.way = Math.max(worst.way, e)
+          worst.dot = Math.max(worst.dot, Math.abs(dot - height))
+          worst.gap = Math.max(worst.gap, points[0][0])
+          if (performance.now() < end) requestAnimationFrame(look)
+          else done(worst)
+        }
+        look()
+      }),
+    time,
+  )
+
 test('the chart glides from edge to edge, with its dot at the end of the line', async ({
   page,
 }) => {
@@ -335,38 +368,37 @@ test('the chart glides from edge to edge, with its dot at the end of the line', 
   await by(page, 'Monitor').click()
   await by(page, 'Time range, 6 min').click()
   await page.waitForTimeout(2500)
-  const worst = await page.evaluate(
-    () =>
-      new Promise<{ way: number; dot: number; gap: number }>((done) => {
-        const worst = { way: 0, dot: 0, gap: 0 }
-        const end = performance.now() + 9000
-        const look = () => {
-          const chart = document.querySelector('.chart')!.getBoundingClientRect(),
-            svg = document.querySelector('.chart .spark')!,
-            { a, e } = new DOMMatrix(getComputedStyle(svg).transform)
-          const line = svg.querySelector('g:last-of-type polyline')!.getAttribute('points')!
-          const points = line.split(' ').map((p) => {
-            const [x, y] = p.split(',').map(Number)
-            return [a * (x / 300) * chart.width + e, (y / 50) * chart.height]
-          })
-          // Where the line meets the right edge of the chart right now.
-          const n = points.findIndex(([x]) => x >= chart.width)
-          const [from, to] = points.slice(n < 0 ? -2 : n - 1)
-          const height = from[1] + ((to[1] - from[1]) * (chart.width - from[0])) / (to[0] - from[0])
-          const dot = document.querySelector('.chart .tip')!.getBoundingClientRect().top - chart.top
-          worst.way = Math.max(worst.way, e)
-          worst.dot = Math.max(worst.dot, Math.abs(dot - height))
-          worst.gap = Math.max(worst.gap, points[0][0])
-          if (performance.now() < end) requestAnimationFrame(look)
-          else done(worst)
-        }
-        look()
-      }),
-  )
+  const worst = await watchChart(page, 9000)
   // One reading further is about a thirtieth of the width.
   expect(worst.way).toBeGreaterThan(7)
   expect(worst.dot).toBeLessThan(2)
   expect(worst.gap).toBeLessThan(1)
+})
+
+test('the dot stays on the line when two readings come together', async ({ page }) => {
+  const all: { time: number; cpu: number }[] = []
+  await page.routeWebSocket('**/api/v1/live', (ws) => {
+    ws.connectToServer().onMessage((m) => {
+      const d = JSON.parse(m as string)
+      const first = !all.length
+      const time = first ? d.time : all.at(-1)!.time + 2000
+      if (first) for (let i = 40; i; i--) all.push({ time: time - i * 2000, cpu: 15 + i })
+      all.push({ time, cpu: all.length % 2 ? 90 : 10 })
+      // One reading gets lost. After a short interruption, the PC sends the whole history again.
+      const lost = all.length % 3 === 0,
+        again = all.length % 3 === 1
+      if (!first && lost) return
+      ws.send(JSON.stringify({ ...d, ...all.at(-1), history: first || again ? all : undefined }))
+    })
+  })
+  await pair(page)
+  await by(page, 'Monitor').click()
+  await by(page, 'Time range, 6 min').click()
+  await page.waitForTimeout(2500)
+  const worst = await watchChart(page, 9000)
+  // Single readings still glide.
+  expect(worst.way).toBeGreaterThan(7)
+  expect(worst.dot).toBeLessThan(2)
 })
 
 test('the numbers beside and inside of the rings keep their place', async ({ page }) => {

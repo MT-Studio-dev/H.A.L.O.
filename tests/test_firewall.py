@@ -4,6 +4,7 @@ import base64
 import subprocess
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from agent import firewall
@@ -71,9 +72,33 @@ def test_unrelated_rules_neither_allow_nor_block(other):
     assert state(rule(), rule(**other, Action=0)) == "open"
 
 
+@pytest.mark.parametrize("active", [1, PRIVATE, PUBLIC])
+def test_the_rule_of_the_command_works_on_every_kind_of_network(active):
+    own = rule(Profiles=0x7FFFFFFF, RemoteAddresses="LocalSubnet", LocalPorts="*")
+    assert state(own, active=active) == "open"
+    # Windows adds these itself as soon as it asks, and they stay after Cancel.
+    asked = [rule(Profiles=active, Protocol=p, Action=0) for p in (TCP, UDP)]
+    assert state(*asked, active=active) == "blocked"
+
+
+def test_the_rule_names_the_program_that_windows_sees():
+    assert psutil.Process().exe() in fix_command()
+
+
+def test_windows_asks_before_the_command_runs(monkeypatch):
+    runs = []
+    monkeypatch.setattr(
+        firewall.shell, "ShellExecuteEx", lambda **how: runs.append(how)
+    )
+    firewall.allow(EXE)
+    assert len(runs) == 1 and runs[0]["lpVerb"] == "runas"
+    assert runs[0]["lpFile"].lower().endswith(r"\powershell.exe")
+    assert fix_command(EXE) in runs[0]["lpParameters"]
+
+
 def test_inspect_reads_this_pc_without_changing_it():
-    result, public = inspect("127.0.0.1", NEEDED, r"C:\not\installed\HALO.exe")
-    assert result in {"open", "missing", "shields"} and isinstance(public, bool)
+    result = inspect("127.0.0.1", NEEDED, r"C:\not\installed\HALO.exe")
+    assert result in {"open", "missing", "shields"}
 
 
 def test_check_restarts_for_a_new_address_and_survives_failure(monkeypatch):
@@ -83,7 +108,7 @@ def test_check_restarts_for_a_new_address_and_survives_failure(monkeypatch):
         seen.append(ip)
         if ip == "bad":
             raise OSError("unavailable")
-        return "missing", True
+        return "missing"
 
     monkeypatch.setattr(firewall, "inspect", read)
     check = firewall.FirewallCheck()
@@ -96,11 +121,12 @@ def test_check_restarts_for_a_new_address_and_survives_failure(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "program", [r"C:\it's here\HALO.exe", "C:\\Manu\u2019s apps\\HALO [1]\\HALO.exe"]
+    "program", [r"C:\it's here\HALO.exe", "C:\\Anna\u2019s apps\\HALO [1]\\HALO.exe"]
 )
 def test_copied_command_is_valid_and_narrow(tmp_path, program):
     command = fix_command(program)
-    assert "-Profile Private" in command and "-RemoteAddress LocalSubnet" in command
+    # Windows calls most home networks Public. The local subnet keeps the rule narrow.
+    assert "-Profile Any" in command and "-RemoteAddress LocalSubnet" in command
     # Only parse it. Running it would change this PC's firewall.
     file = tmp_path / "command.ps1"
     file.write_text(command, encoding="utf-8-sig")

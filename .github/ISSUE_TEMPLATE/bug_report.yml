@@ -1,0 +1,45 @@
+name: Report a bug
+description: Tell us what went wrong with H.A.L.O. on the PC or on the phone.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: This report is public. Leave out your address links, pairing codes, names of people and anything private from screenshots and from **agent.log**.
+  - type: input
+    id: halo-version
+    attributes:
+      label: H.A.L.O. version
+      description: The Windows app shows it at the top. On the phone, tap the name of the PC.
+      placeholder: e.g. 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and browser
+      placeholder: e.g. iPhone 15 with iOS 27.2, opened from the Home Screen
+  - type: input
+    id: pc
+    attributes:
+      label: Windows version and connection
+      placeholder: e.g. Windows 11 25H2, PC on a cable, phone on Wi-Fi
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with what was on the screen and list what you did.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened?
+      description: Include the wording of any message.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Last lines of agent.log
+      description: Only for problems with the connection. **Data folder** in the Windows app opens the folder. Remove what is private.
+      render: text

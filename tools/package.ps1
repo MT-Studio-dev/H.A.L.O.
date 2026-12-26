@@ -1,22 +1,49 @@
+# Builds the program folder: HALO.exe with everything it needs, for a PC without Python.
 param([string]$Python = "python", [string]$OutputDir = "release", [switch]$FrameView)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot)
 if (!(Test-Path -LiteralPath ".\dist\index.html")) { throw "Build the frontend first with npm run build." }
 $work = Join-Path $env:LOCALAPPDATA "HALOdev\build"
-New-Item -ItemType Directory -Path $work -Force | Out-Null
-$optional = @()
+New-Item -ItemType Directory -Path $work, $OutputDir -Force | Out-Null
+$OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
+$folder = Join-Path $OutputDir "HALO"
+$Python = (Get-Command $Python -ErrorAction Stop).Source
+$options = @(
+    "--noconfirm", "--onedir", "--windowed", "--noupx", "--log-level", "WARN"
+    "--name", "HALO", "--icon", "$PWD\public\halo.ico", "--version-file", "$work\version.txt"
+    "--workpath", "$work\objects", "--specpath", $work, "--distpath", $OutputDir
+    "--add-data", "$PWD\dist;dist", "--add-data", "$PWD\config.example.json;."
+    "--collect-all", "zeroconf", "--collect-data", "tzdata"
+)
+foreach ($name in "comtypes", "pycaw") { $options += "--collect-submodules", $name }
+# These are only imported by name while the program runs, so PyInstaller cannot see them.
+foreach ($name in @(
+        "pystray._win32", "screen_brightness_control.windows"
+        "uvicorn.lifespan.on", "uvicorn.loops.asyncio", "uvicorn.protocols.http.httptools_impl"
+        "uvicorn.protocols.websockets.websockets_sansio_impl"
+        "winsdk.windows.foundation", "winsdk.windows.media", "winsdk.windows.media.control"
+        "winsdk.windows.networking", "winsdk.windows.networking.connectivity"
+        "winsdk.windows.storage.streams"
+    )) { $options += "--hidden-import", $name }
+foreach ($name in "pytest", "_pytest", "pygments", "setuptools", "pkg_resources", "winrt") {
+    $options += "--exclude-module", $name
+}
 if ($FrameView) {
     & $Python tools/build_frameview.py $work
     if ($LASTEXITCODE -ne 0) { throw "FrameView adapter build failed" }
-    $optional = @("--add-binary", "$work\halo-frameview.exe;.")
+    $options += "--add-binary", "$work\halo-frameview.exe;."
 }
-& $Python -m PyInstaller @optional --noconfirm --onefile --windowed --name HALO --icon "$PWD\public\halo.ico" --noupx --log-level WARN --workpath "$work\objects" --distpath "$OutputDir" --specpath $work --add-data "$PWD\dist;dist" --add-data "$PWD\config.example.json;." --hidden-import pystray._win32 --hidden-import uvicorn.protocols.websockets.websockets_sansio_impl --hidden-import uvicorn.protocols.http.httptools_impl --hidden-import uvicorn.lifespan.on --hidden-import uvicorn.loops.asyncio --collect-submodules comtypes --collect-submodules pycaw --collect-all zeroconf --collect-data tzdata --hidden-import winsdk.windows.networking --hidden-import winsdk.windows.networking.connectivity --hidden-import winsdk.windows.media.control --hidden-import winsdk.windows.storage.streams --hidden-import winsdk.windows.foundation --hidden-import winsdk.windows.media --hidden-import screen_brightness_control.windows --exclude-module pytest --exclude-module _pytest --exclude-module pygments --exclude-module setuptools --exclude-module pkg_resources --exclude-module winrt run_agent.py
+& $Python tools/version.py "$work\version.txt"
+if ($LASTEXITCODE -ne 0) { throw "Writing the version details failed" }
+# PyInstaller also copies DLLs that it finds on the PATH, for example those of a Java folder.
+$path = $env:PATH
+try {
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    & $Python -m PyInstaller @options run_agent.py
+}
+finally { $env:PATH = $path }
 if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
-Copy-Item -LiteralPath ".\tools\Install.cmd",".\tools\Uninstall.cmd",".\tools\Shortcuts.ps1" -Destination $OutputDir -Force
-& $Python tools/licenses.py $OutputDir
+Copy-Item -LiteralPath ".\LICENSE" -Destination (Join-Path $folder "LICENSE.txt")
+& $Python tools/licenses.py $folder
 if ($LASTEXITCODE -ne 0) { throw "Review the third-party licenses" }
-if (Test-Path ".\README.md") { Copy-Item -LiteralPath ".\README.md" -Destination $OutputDir -Force }
-$previewDir = Join-Path $OutputDir "docs\preview"
-New-Item -ItemType Directory -Path $previewDir -Force | Out-Null
-Copy-Item -LiteralPath ".\docs\SETUP.md" -Destination (Join-Path $OutputDir "docs") -Force
-Copy-Item -LiteralPath ".\docs\preview\orbit-landscape.png",".\docs\preview\orbit-portrait.png",".\docs\preview\monitor.png",".\docs\preview\weather.png" -Destination $previewDir -Force
+Write-Output "The program is in $folder"

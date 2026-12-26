@@ -29,7 +29,10 @@ self.addEventListener('fetch', (e) => {
       const saved = await cache.match(e.request)
       // Asset names change with their content, so a saved copy is always current.
       if (saved && u.pathname.startsWith('/assets/')) return saved
-      const network = fetch(e.request).then(async (r) => {
+      // A browser that brings back the closed app asks for its own old copy of the page. The PC
+      // decides, or the phone would keep an old version after an update.
+      const ask = u.pathname === '/' ? { cache: 'no-cache' } : undefined
+      const network = fetch(e.request, ask).then(async (r) => {
         if (!r.ok) return r
         // Without its files, a saved page stays blank. Save those of a new version first.
         if (u.pathname === '/')

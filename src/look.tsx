@@ -71,8 +71,10 @@ function readLook(raw: unknown): Look {
   const look = (raw || {}) as Record<Part, unknown>
   return Object.fromEntries(names.filter((k) => parts[k](look[k])).map((k) => [k, look[k]]))
 }
+/** These follow the phone and the version, so a display that differs only here is not customized. */
+const { hour24, awake } = defaults
 const customized = (saved: Saved) =>
-  JSON.stringify(lookOf({ ...defaults, ...readLook(saved.look) })) !== plain
+  JSON.stringify(lookOf({ ...defaults, ...readLook(saved.look), hour24, awake })) !== plain
 
 /** Keep this display's look on the PC. Bring it back when the phone has lost it. */
 export function useSavedLook(
