@@ -72,9 +72,11 @@ test('pair, rotate, use all themes, open tabs and confirm controls', async ({ pa
   await expect(by('Change weather location')).toContainText('Mumbai')
   await by('Close').click()
   await expect(by('Weather forecast')).toContainText('Mumbai')
-  for (const name of ['Monitor', 'Workspace', 'Settings', 'Control']) {
-    await by(name === 'Workspace' ? 'Tools · Workspace' : name).click()
-    await expect(page.locator('h1')).toHaveText(name)
+  for (const name of ['Monitor', 'Tools', 'Settings', 'Control']) {
+    await by(name).click()
+    // The tab bar already shows the name, so the page only tells it to screen readers.
+    await expect(page.getByRole('main', { name })).toBeVisible()
+    await expect(page.getByText(name, { exact: true })).toHaveCount(1)
     await page.waitForTimeout(300)
     await page.screenshot({ scale: 'css', path: testInfo.outputPath(name + '.png') })
   }
@@ -237,7 +239,7 @@ test('desk layout respects iPhone safe areas, sensor cards and power expiry', as
   await expect(by('Fan')).toContainText('2200')
   await expect(page.getByText('Fastest reported fan · ASUS WMI')).toBeVisible()
   await by('VRAM').click()
-  await expect(page.getByText('Average', { exact: true })).toBeVisible({ timeout: 12000 })
+  await expect(page.getByText(/^low .* avg .* peak .* %$/)).toBeVisible({ timeout: 12000 })
   await page.screenshot({ scale: 'css', path: testInfo.outputPath('hardware.png') })
   await by('Performance').click()
   await by('CPU temp').click()
@@ -279,7 +281,7 @@ test('workspace shows healthy and unavailable services without endpoint details'
   await page.goto('/')
   await page.getByLabel('One-time code').fill('12345678')
   await page.getByRole('button', { name: 'Pair display' }).click()
-  await page.getByRole('button', { name: 'Tools · Workspace' }).click()
+  await page.getByRole('button', { name: 'Tools' }).click()
   const row = (name: string) => page.locator('.line').filter({ hasText: name })
   await expect(row('Dock health')).toContainText('200 ·', { timeout: 24000 })
   await expect(row('Protected demo')).toContainText('401 ·', { timeout: 24000 })
@@ -298,7 +300,7 @@ test('workspace agenda, media and task editing stay usable after rotation', asyn
   await page.goto('/')
   await page.getByLabel('One-time code').fill('12345678')
   await button('Pair display').click()
-  await button('Tools · Workspace').click()
+  await button('Tools').click()
   const agenda = page.getByRole('region', { name: 'PC calendar' })
   await expect(agenda).toContainText('Desk review', { timeout: 14000 })
   await expect(agenda).toContainText('All day')
@@ -346,7 +348,7 @@ test('smart device values, offline states and approved buttons', async ({ page }
   await page.goto('/')
   await page.getByLabel('One-time code').fill('12345678')
   await by('Pair display').click()
-  await by('Tools · Workspace').click()
+  await by('Tools').click()
   const box = page.locator('.box').filter({ hasText: 'Smart devices' })
   await expect(box).toContainText('23.5 °C', { timeout: 14000 })
   await expect(box).toContainText('Retained')
@@ -510,7 +512,7 @@ test('of two open pages only the one in use stores changes and reminds', async (
   // Time enough for the page in the background to tick the reminder off unseen.
   await tab.waitForTimeout(2500)
   await page.reload()
-  await expect(page.getByText('Reminder · Call home')).toBeVisible({ timeout: 12000 })
+  await expect(page.locator('.due')).toContainText('Call home', { timeout: 12000 })
 })
 
 test('calendar days never prefill a reminder that is already due', async ({ page }) => {
@@ -519,7 +521,7 @@ test('calendar days never prefill a reminder that is already due', async ({ page
   await page.goto('/')
   await page.getByLabel('One-time code').fill('12345678')
   await button('Pair display').click()
-  await button('Tools · Workspace').click()
+  await button('Tools').click()
   const reminder = page.locator('input[type=datetime-local]')
   const pick = (day: string) => page.locator('.calendar').getByText(day, { exact: true }).click()
 

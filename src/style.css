@@ -36,7 +36,9 @@ body {
   --danger: #ffad96;
   --gap: clamp(10px, 1.65vmin, 18px);
   --bottom: max(10px, env(safe-area-inset-bottom));
-  --top: max(10px, env(safe-area-inset-top));
+  --edge: 10px;
+  --haze: 0px;
+  --top: max(var(--edge), env(safe-area-inset-top) + var(--haze));
   --gutter: clamp(16px, 3.5vmin, 44px);
   color-scheme: dark;
   color: var(--text);
@@ -46,6 +48,25 @@ body {
   height: 100vh;
   height: 100dvh;
   isolation: isolate;
+  overflow: hidden;
+  overflow: clip;
+}
+/* iOS 26 to 27.2 blurs the page up to 35 points below the status bar. An app that was installed
+   with a see-through bar cannot turn that off, so everything starts below that strip. */
+.halo[data-hazy] {
+  --haze: min(36px, env(safe-area-inset-top) * 99);
+}
+/* Nobody sees this strip. In an app that was installed since then, iOS colours the status bar like
+   it and blurs nothing. It has to be fixed, opaque, full width and more than 10 points high. */
+.lid {
+  position: fixed;
+  z-index: 9;
+  inset: 0 0 auto;
+  height: 12px;
+  background-color: var(--bg);
+  -webkit-background-clip: text;
+  background-clip: text;
+  pointer-events: none;
 }
 .halo::before {
   content: '';
@@ -55,6 +76,10 @@ body {
   opacity: 0.18;
   z-index: -1;
   pointer-events: none;
+}
+/* One system of rings is enough. Monitor and the standby clock have their own. */
+.halo:has(.live, .seconds) .sky {
+  display: none;
 }
 .halo[data-theme='Pulse'] {
   --bg: #100e1e;
@@ -316,14 +341,10 @@ nav button,
   flex-direction: column;
   gap: 13px;
 }
-.grid2,
-.grid3 {
+.grid2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 9px;
-}
-.grid3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .check,
 summary {
@@ -446,8 +467,9 @@ header {
   width: 16px;
 }
 nav {
+  --lip: 8px;
   border-top: 1px solid var(--line);
-  padding-top: 8px;
+  padding-top: var(--lip);
   justify-content: space-between;
   gap: 4px;
 }
@@ -464,7 +486,6 @@ nav button svg {
 }
 nav button[aria-current] {
   color: var(--accent);
-  background: var(--card);
 }
 .content {
   overflow: auto;
@@ -472,15 +493,6 @@ nav button[aria-current] {
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
   padding: 3px;
-}
-.content > div {
-  animation: appear 0.2s ease-out;
-}
-@keyframes appear {
-  from {
-    opacity: 0.4;
-    transform: translateY(4px);
-  }
 }
 .dock {
   height: 100%;
@@ -553,7 +565,7 @@ nav button[aria-current] {
   gap: var(--gap);
 }
 .tile {
-  container-type: inline-size;
+  container-type: size;
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
   grid-template-columns: 1fr;
@@ -745,7 +757,53 @@ nav button[aria-current] {
     font-size: clamp(16px, min(8cqw, 30cqh), 44px);
   }
 }
+/* A ring around the clock. In landscape it is larger than the screen, so it never cuts the time. */
+.seconds {
+  --wide: 92vw;
+  position: absolute;
+  z-index: -1;
+  top: calc(50% - var(--wide) / 2);
+  left: calc(50% - var(--wide) / 2);
+  width: var(--wide);
+  aspect-ratio: 1;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  border-radius: 50%;
+}
+.seconds i {
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+}
+.seconds i::before,
+.seconds i::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+}
+.seconds i::before {
+  inset: 0;
+  background: conic-gradient(transparent 300deg, var(--accent) 358deg);
+  -webkit-mask: radial-gradient(
+    closest-side,
+    transparent calc(100% - 2.5px),
+    black calc(100% - 2px)
+  );
+  mask: radial-gradient(closest-side, transparent calc(100% - 2.5px), black calc(100% - 2px));
+}
+.seconds i::after {
+  top: -4px;
+  left: calc(50% - 4.5px);
+  width: 9px;
+  height: 9px;
+  background: var(--accent);
+}
+@media (orientation: landscape) {
+  .seconds {
+    --wide: 150vh;
+  }
+}
 .standby {
+  position: relative;
   width: 100%;
   height: 100%;
   flex-direction: column;
@@ -762,12 +820,26 @@ nav button[aria-current] {
   font-weight: 450;
   color: var(--soft);
 }
-.columns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
-  align-items: start;
+.columns,
+.columns > .stack {
+  display: flex;
+  flex-direction: column;
   gap: 14px;
+}
+.columns {
   padding-bottom: 24px;
+}
+@media (max-width: 639px) {
+  .columns > .stack {
+    display: contents;
+  }
+}
+@media (min-width: 640px) {
+  .columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
 }
 .box {
   background: var(--card);
@@ -778,92 +850,15 @@ nav button[aria-current] {
 .box h3 {
   margin-bottom: 2px;
 }
-.metricGroups,
-.rangeStats {
-  display: flex;
-  padding: 4px;
-  gap: 4px;
-  background: var(--bg);
-  border-radius: 14px;
-}
-.metricGroups button {
-  flex: 1;
-  background: transparent;
-  color: var(--soft);
-  min-height: 44px;
-}
-.metricGroups button[aria-pressed='true'] {
-  background: var(--face);
-  color: var(--accent);
-}
-.statUnit {
-  font-size: 11px;
-  margin-left: 2px;
-  font-weight: 450;
-  color: var(--soft);
-}
-.sensorHelp {
-  border-left: 2px solid var(--accent);
-  padding-left: 10px;
-}
-.rangeStats {
-  padding: 11px 0;
-}
-.rangeStats div {
-  flex: 1;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.rangeStats div + div {
-  border-left: 1px solid var(--line);
-}
-.rangeStats b {
-  font:
-    600 18px Space,
-    sans-serif;
-}
 .noSpark {
   display: grid;
   place-items: center;
   color: var(--soft);
   font-size: 13px;
 }
-.stat {
-  flex-direction: column;
-  gap: 3px;
-  color: var(--soft);
-  font-size: 12px;
-  padding: 9px 3px;
-}
-.stat b {
-  font-size: 18px;
-  color: var(--text);
-}
-.stat[aria-pressed='true'],
 .calendar button[aria-pressed='true'] {
   box-shadow: inset 0 0 0 1.5px var(--accent);
   color: var(--accent);
-}
-.chart {
-  height: 90px;
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--line) 0,
-    var(--line) 1px,
-    transparent 1px,
-    transparent 30px
-  );
-}
-.threads {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(42px, 1fr));
-  gap: 8px;
-  font-size: 13px;
-}
-.threads span {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 .media,
 .song span,
@@ -1013,12 +1008,12 @@ dialog {
   border-radius: 24px;
   border: 1px solid var(--line);
   width: min(430px, 94vw);
+  inset-block: var(--top) var(--bottom);
   max-height: calc(100dvh - var(--top) - var(--bottom) - 18px);
   overscroll-behavior: contain;
 }
 dialog::backdrop {
   background: #02090fd1;
-  backdrop-filter: blur(5px);
 }
 .sheet {
   padding: 0 18px 20px;
@@ -1151,8 +1146,8 @@ dialog::backdrop {
 .alert {
   position: absolute;
   z-index: 5;
-  left: 50%;
-  transform: translateX(-50%);
+  inset-inline: 0;
+  margin-inline: auto;
   bottom: calc(var(--bottom) + 64px);
   width: max-content;
   max-width: 90%;
@@ -1230,13 +1225,17 @@ dialog::backdrop {
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  background: radial-gradient(ellipse at 100% 0%, #124b4d70, transparent 60%);
+  background: radial-gradient(
+    ellipse at 100% 0%,
+    color-mix(in srgb, var(--accent) 13%, transparent),
+    transparent 60%
+  );
 }
 .sky i {
-  width: 42vmin;
+  --wide: 42vmin;
+  width: var(--wide);
   aspect-ratio: 1;
-  border: 1px solid var(--accent);
-  opacity: 0.18;
+  border: 1px solid color-mix(in srgb, var(--accent) var(--tint, 18%), transparent);
   position: absolute;
   right: 0;
   top: 0;
@@ -1244,20 +1243,131 @@ dialog::backdrop {
   border-radius: 100%;
 }
 .sky i:nth-child(2) {
-  width: 62vmin;
-  opacity: 0.14;
+  --wide: 62vmin;
+  --tint: 14%;
 }
 .sky i:nth-child(3) {
-  width: 82vmin;
-  opacity: 0.1;
+  --wide: 82vmin;
+  --tint: 10%;
 }
 .sky i:nth-child(4) {
-  width: 102vmin;
-  opacity: 0.08;
+  --wide: 102vmin;
+  --tint: 8%;
 }
 .sky i:nth-child(5) {
-  width: 122vmin;
-  opacity: 0.04;
+  --wide: 122vmin;
+  --tint: 4%;
+}
+.halo[data-theme='AMOLED Black'] .sky {
+  background: none;
+}
+/* A reminder stays until it is tapped, so it covers no reading and no control. It has the free
+   middle of the header, or the whole header of a narrow phone. */
+.due {
+  position: absolute;
+  z-index: 6;
+  top: var(--top);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(430px, 100% - 24px);
+  color: var(--text);
+}
+header {
+  position: relative;
+}
+header .due {
+  position: static;
+  transform: none;
+  flex: 0 1 auto;
+  margin: 0 auto;
+}
+header .due b {
+  -webkit-line-clamp: 1;
+}
+/* The dot stays, and so does the button around it. The name gives its room to the reminder. */
+.due ~ .host {
+  flex: none;
+  min-width: 44px;
+  justify-content: center;
+}
+.due ~ .host small,
+.due ~ .alert ~ .host {
+  display: none;
+}
+/* The alert stands between the logo and the PC, so it covers neither. Next to a reminder there is
+   only room for the temperature. */
+header .alert {
+  position: relative;
+  inset: auto;
+  flex: none;
+}
+.due ~ .alert {
+  margin: 0;
+}
+.alert.short {
+  padding-inline: 14px;
+}
+.alert.short span span {
+  display: none;
+}
+.due button {
+  width: 100%;
+  min-height: 44px;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 11px;
+  padding: 4px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 23px;
+}
+.due span {
+  flex: 1;
+}
+.due b {
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.due small {
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.due svg:last-child {
+  width: 16px;
+  color: var(--soft);
+}
+/* Standby: both share the line above the clock. */
+.halo > .alert.short {
+  inset-inline: auto max(12px, env(safe-area-inset-right));
+}
+.alert.short ~ .due {
+  left: max(12px, env(safe-area-inset-left));
+  transform: none;
+  max-width: calc(
+    100% - 126px - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right))
+  );
+}
+.sheet > .due {
+  position: sticky;
+  top: 70px;
+  transform: none;
+  width: auto;
+  max-width: none;
+  margin-bottom: 14px;
+}
+.unseen,
+.due ~ .host span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 @media (orientation: portrait) {
   .frame {
@@ -1299,8 +1409,9 @@ dialog::backdrop {
     gap: 4px;
     min-height: 54px;
   }
+  /* In a low tile the number must not touch the bar below it. */
   .value {
-    font-size: clamp(27px, 4.35dvh, 54px);
+    font-size: min(clamp(27px, 4.35dvh, 54px), 40cqh);
   }
   .tile {
     padding: clamp(11px, 1.9dvh, 22px);
@@ -1320,6 +1431,37 @@ dialog::backdrop {
   }
 }
 @media (max-width: 620px) {
+  header .due {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    max-width: none;
+  }
+  header .due button {
+    min-height: 46px;
+  }
+  header .due b {
+    -webkit-line-clamp: 2;
+  }
+  header:has(.alert) .due {
+    width: calc(100% - 108px);
+  }
+  /* A narrow phone gives the place of the PC to the alert. */
+  header .alert {
+    padding-inline: 11px;
+  }
+  header .alert span span,
+  .alert ~ .host {
+    display: none;
+  }
+  .due ~ .alert {
+    position: absolute;
+    inset: 0 0 auto auto;
+  }
+  .due ~ .alert ~ .profile {
+    visibility: hidden;
+  }
   .host small,
   .profile svg:first-child {
     display: none;
@@ -1388,7 +1530,7 @@ dialog::backdrop {
     font-size: 13px;
   }
   nav {
-    padding-top: 5px;
+    --lip: 5px;
   }
   nav button {
     min-height: 48px;
@@ -1403,7 +1545,7 @@ dialog::backdrop {
     --gap: 10px;
     --gutter: 22px;
     --bottom: max(6px, env(safe-area-inset-bottom));
-    --top: max(4px, env(safe-area-inset-top));
+    --edge: 4px;
     --rad: 14px;
   }
   .frame {
@@ -1456,7 +1598,7 @@ dialog::backdrop {
     min-height: 44px;
   }
   nav {
-    padding-top: 4px;
+    --lip: 4px;
   }
   nav button {
     min-height: 44px;
@@ -1537,7 +1679,7 @@ dialog::backdrop {
     font-size: 14px;
   }
   nav {
-    padding-top: 0;
+    --lip: 0px;
   }
   .profile,
   .host,
@@ -1596,9 +1738,6 @@ dialog::backdrop {
     font-size: 12px;
     gap: 3px;
   }
-  .grid3 {
-    gap: 5px;
-  }
   .quick button {
     gap: 4px;
   }
@@ -1622,30 +1761,38 @@ dialog::backdrop {
   display: none;
 }
 [data-theme='Pulse'] .segments {
+  position: relative;
   display: block;
   align-self: end;
   grid-column: 1/-1;
   background: var(--line);
   height: min(12px, 2.6dvh);
-  mask-image: repeating-linear-gradient(
+}
+.segments::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
     90deg,
-    black 0,
-    black calc(5% - 2px),
+    transparent 0,
     transparent calc(5% - 2px),
-    transparent 5%
-  );
-  -webkit-mask-image: repeating-linear-gradient(
-    90deg,
-    black 0,
-    black calc(5% - 2px),
-    transparent calc(5% - 2px),
-    transparent 5%
+    var(--card) calc(5% - 2px),
+    var(--card) 5%
   );
 }
 .segments i {
   display: block;
+  position: relative;
+  overflow: hidden;
   background: var(--accent);
   height: 100%;
+  transform-origin: 0 50%;
+}
+.times {
+  font-size: 14px;
+}
+.times span {
+  flex: none;
 }
 .halo[data-theme='Pulse'] .digits {
   font-weight: 650;
@@ -1720,9 +1867,6 @@ dialog::backdrop {
     padding: 6px;
   }
 }
-.alert:not(:disabled):active {
-  transform: translateX(-50%);
-}
 .measure {
   white-space: nowrap;
 }
@@ -1745,13 +1889,5 @@ dialog::backdrop {
 @media (hover: hover) {
   button:not(:disabled):hover {
     box-shadow: inset 0 0 0 1px var(--accent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *:before,
-  *:after {
-    animation: none !important;
-    transition: none !important;
   }
 }

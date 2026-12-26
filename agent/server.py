@@ -22,6 +22,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.requests import ClientDisconnect
 
 from . import VERSION, weather, windows
 from .frameview import FrameView
@@ -103,6 +104,8 @@ class Look(Strict):
     awake: bool
     idle: int
     shift: bool
+    # The saved page of an older version does not send it yet.
+    motion: bool = True
     refresh: int
     alert: int
     showWeather: bool
@@ -489,7 +492,11 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
         return {"ok": True}
 
     async def content(request: Request):
-        return await request.body()
+        try:
+            return await request.body()
+        except ClientDisconnect:
+            # Nobody is left to answer, and this is no error that belongs in the log.
+            raise HTTPException(400, "Incomplete request")
 
     unchecked = Depends(content)
 
@@ -695,7 +702,7 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
             "Empty the PC inbox first",
             409,
         )
-        data = await request.body()
+        data = await content(request)
         check(0 < len(data) <= MAX_FILE)
         try:
             with dest.open("xb") as f:

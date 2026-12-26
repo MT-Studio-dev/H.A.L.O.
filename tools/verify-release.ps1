@@ -6,7 +6,8 @@ $exe = Join-Path $release "HALO.exe"
 $version = (Get-Content -LiteralPath (Join-Path $root "package.json") -Raw | ConvertFrom-Json).version
 $files = @(
     "HALO.exe", "README.md", "THIRD-PARTY-NOTICES.txt", "Install.cmd", "Uninstall.cmd", "Shortcuts.ps1",
-    "docs/SETUP.md", "docs/preview/orbit-landscape.png", "docs/preview/orbit-portrait.png", "docs/preview/weather.png"
+    "docs/SETUP.md", "docs/preview/orbit-landscape.png", "docs/preview/orbit-portrait.png",
+    "docs/preview/monitor.png", "docs/preview/weather.png"
 )
 foreach ($name in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $release $name) -PathType Leaf)) {

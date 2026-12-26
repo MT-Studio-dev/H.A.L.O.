@@ -51,6 +51,7 @@ from .workspace import workspace_settings
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
 WARN = "#ffce73"
 LID = "/name Microsoft.PowerOptions /page pageGlobalSettings"
+NOTE_CLICKED = 0x405  # NIN_BALLOONUSERCLICK
 log = logging.getLogger(__name__)
 diary = logging.getLogger("agent.connection")
 ACCESS = {
@@ -59,6 +60,15 @@ ACCESS = {
     "share": "Files, clipboard & screenshots",
     "integrations": "Connected services",
 }
+
+
+class Tray(pystray.Icon):
+    """A click on a notification opens the window, like one on the icon."""
+
+    def _on_notify(self, wparam, lparam):
+        if lparam == NOTE_CLICKED:
+            self()
+        super()._on_notify(wparam, lparam)
 
 
 class ServiceEditor(tk.Toplevel):
@@ -854,6 +864,7 @@ class Panel:
         self.asleep, self.last_view = slept(), time.monotonic()
         self.awake, self.phone_seen = False, float("-inf")
         self.next_scan = self.last_view + 5
+        self.waiting, self.told = None, False
         self.port_busy = False
         self.url = ""
         self.sensor_panel = self.pc_window = None
@@ -1009,7 +1020,7 @@ class Panel:
         button(foot, "Hide to tray", root.withdraw).pack(side="left", padx=8)
         button(foot, "Stop & quit", self.quit).pack(side="right")
         root.protocol("WM_DELETE_WINDOW", root.withdraw)
-        self.tray = pystray.Icon(
+        self.tray = Tray(
             "HALO",
             Image.open(ROOT / "dist" / "icon-192.png"),
             "H.A.L.O.",
@@ -1404,6 +1415,27 @@ class Panel:
                 self.firewall_help.destroy()
                 self.firewall_help = None
 
+    def tell_waiting(self):
+        """Say it outside this window too when phones cannot connect for a while."""
+        if self.online:
+            self.waiting = None
+        elif self.waiting is None:
+            self.waiting = self.last_view
+        # Changing networks or waking up takes a few seconds and is not worth a message.
+        told = not self.online and self.last_view - self.waiting >= 30
+        if told == self.told:
+            return
+        self.told = told
+        self.tray.title = "H.A.L.O." + ("   ·   Waiting for network" if told else "")
+        if told:
+            self.tray.notify(
+                "Phones cannot connect until this PC is back on a network you used before. "
+                "To use the current one, open H.A.L.O., choose it and press Connect.",
+                "H.A.L.O. is waiting for your network",
+            )
+        else:
+            self.tray.remove_notification()
+
     def update_view(self):
         if self.instance and self.instance.requested():
             self.show()
@@ -1414,6 +1446,9 @@ class Panel:
         if self.asleep - before > 1 or self.last_view - seen > 120:
             diary.info("The PC woke after %d s", self.last_view - seen)
             self.woke = True
+            if not self.told:
+                # The network needs its time again. A message that is out stays valid.
+                self.waiting = None
         if self.woke or self.last_view >= self.next_scan:
             self.next_scan = self.last_view + 5
             try:
@@ -1422,6 +1457,7 @@ class Panel:
             except (OSError, RuntimeError):
                 # Windows can fail to list its adapters while they come back.
                 log.warning("Network list unavailable")
+        self.tell_waiting()
         self.asus.poll()
         if self.server and self.server.started:
             self.server.config.app.state.live.asus = self.asus.data

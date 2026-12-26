@@ -332,6 +332,7 @@ def test_a_look_outlives_its_pairing_and_hides_apps_from_monitors(dock):
         "awake": False,
         "idle": 0,
         "shift": True,
+        "motion": False,
         "refresh": 2,
         "alert": 85,
         "showWeather": True,
@@ -348,6 +349,12 @@ def test_a_look_outlives_its_pairing_and_hides_apps_from_monitors(dock):
     (own,) = client.get(API + "/layouts").json()
     assert own["own"] and own["name"] == "Test" and own["look"] == look
     assert abs(own["saved"] - time.time() * 1000) < 5000
+    # A phone may still show the page of an older version, which knows no animations.
+    older = {k: v for k, v in look.items() if k != "motion"}
+    assert client.post(API + "/layout", json=older).status_code == 200
+    assert client.get(API + "/layouts").json()[0]["look"] == {**look, "motion": True}
+    assert save() == 200
+    (own,) = client.get(API + "/layouts").json()
     # Nothing that could break the list for the other displays gets into it.
     deep = json.loads("[" * 900 + "]" * 900)
     for bad in (
@@ -384,6 +391,41 @@ def test_a_look_outlives_its_pairing_and_hides_apps_from_monitors(dock):
         store.save_look({"id": str(number), "name": f"Phone {number}"}, "{}")
     names = [row["name"] for row in client.get(API + "/layouts").json()]
     assert names == [f"Phone {number}" for number in range(14, 2, -1)]
+
+
+@pytest.mark.parametrize("path", ["/layout", "/upload"])
+def test_a_phone_that_leaves_while_it_sends_is_no_error(dock, path):
+    store, client, _ = dock
+    pair(store, client)
+    headers = {
+        **HEADERS,
+        "host": "127.0.0.1:8766",
+        "content-type": "application/json",
+        "content-length": "500",
+        "x-name": "clip.mp4",
+        "cookie": "; ".join(f"{k}={v}" for k, v in client.cookies.items()),
+    }
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": API + path,
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+        "client": ("192.168.1.30", 50000),
+        "server": ("127.0.0.1", 8766),
+    }
+    answers = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        answers.append(message)
+
+    client.portal.call(client.app, scope, receive, send)
+    assert answers[0]["status"] == 400
 
 
 def test_a_phone_in_standby_lets_the_pc_sleep(dock):

@@ -138,6 +138,49 @@ def test_missing_gpu_and_laptop_sensor_fallback(monkeypatch):
     assert "battery" not in d and "vramLoad" not in d and "cpu" in d
 
 
+def test_the_cpu_clock_is_the_real_one_and_not_the_base_clock(monkeypatch):
+    percent, looks, counters = 166.6, [], []
+    pdh = telemetry.win32pdh
+    monkeypatch.setattr(pdh, "CollectQueryData", looks.append)
+    monkeypatch.setattr(pdh, "AddEnglishCounter", lambda _, path: counters.append(path))
+    monkeypatch.setattr(pdh, "GetFormattedCounterValue", lambda *_: (0, percent))
+    monkeypatch.setattr(
+        telemetry.psutil,
+        "cpu_freq",
+        lambda: SimpleNamespace(current=2400.0, max=2400.0),
+    )
+    monkeypatch.setattr(telemetry, "read_gpu", dict)
+    monkeypatch.setattr(telemetry.psutil, "process_iter", lambda *_: [])
+    monitor = telemetry.Monitor({"name": "Test"})
+    monitor.scan(1)
+
+    def clock(seconds):
+        """The reading, when the last look at the CPU was so long ago."""
+        monitor.clock.last = time.monotonic() - seconds
+        return monitor.sample(False)["cpuClock"]
+
+    # Nothing to compare with yet, so there is no reading instead of a wrong one.
+    assert clock(-60) is None and len(looks) == 1
+    assert clock(2) == 3998 and len(looks) == 2
+    assert counters == [r"\Processor Information(_Total)\% Processor Performance"]
+    percent = 33.4
+    assert clock(-60) == 3998 and clock(2) == 802
+
+    def missing(*_):
+        raise pdh.error(-1073738810, "", "The data is not valid.")
+
+    with monkeypatch.context() as refused:
+        refused.setattr(pdh, "GetFormattedCounterValue", missing)
+        assert clock(2) is None
+        refused.setattr(pdh, "AddEnglishCounter", missing)
+        monitor = telemetry.Monitor({"name": "Test"})
+        monitor.scan(1)
+        assert monitor.sample(False)["cpuClock"] is None
+    # That was only for a moment, so the next scan gets it.
+    monitor.scan(1)
+    assert clock(2) == 802
+
+
 def test_distance_to_tjmax_is_not_a_temperature():
     # LibreHardwareMonitor lists this headroom beside the real Intel core readings.
     node = {

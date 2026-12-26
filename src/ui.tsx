@@ -1,4 +1,13 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
+import { Count, Digits, still, useGlide } from './motion'
 import { WeatherLine, type useForecast } from './weather'
 import {
   X,
@@ -51,6 +60,7 @@ import {
 
 export const tabs = ['Dock', 'Monitor', 'Control', 'Workspace', 'Settings'] as const
 export type Page = (typeof tabs)[number]
+export const nameOf = (page: Page) => (page === 'Workspace' ? 'Tools' : page)
 export type Panel =
   | 'Profiles'
   | 'Apps'
@@ -83,6 +93,7 @@ type Context = {
   select: (p: Profile) => void
   land: boolean
   inspect: (id: Metric) => void
+  hot: Partial<Record<Metric, number>>
 }
 export const DockContext = createContext<Context>(null!)
 export const useDock = () => useContext(DockContext)
@@ -155,17 +166,20 @@ export function Dialog({
     </dialog>
   )
 }
+/** One column takes every box in this order, two columns keep each to its own side. */
 export function Box({
   title,
   children,
   extra,
+  order,
 }: {
   title: string
   children: ReactNode
   extra?: ReactNode
+  order?: number
 }) {
   return (
-    <section className="box">
+    <section className="box" style={{ order }}>
       <div className="row spread">
         <h3>{title}</h3>
         {extra}
@@ -205,29 +219,43 @@ export function Profiles() {
   )
 }
 export function Clock({ standby = false }: { standby?: boolean }) {
-  const { now, s } = useDock()
+  const { now, s, data } = useDock()
   const hour = now.getHours()
+  const hours = s.hour24 ? String(hour).padStart(2, '0') : String(hour % 12 || 12)
+  const mins = String(now.getMinutes()).padStart(2, '0')
+  const half = s.hour24 ? '' : hour >= 12 ? 'PM' : 'AM'
   const offset = standby && s.shift ? Math.floor(now.getTime() / 60000) : 0
-  return (
-    <div
-      className="when"
-      style={
-        offset
-          ? { transform: 'translate(' + ((offset % 7) - 3) + 'px,' + ((offset % 5) - 2) + 'px)' }
-          : {}
-      }
-    >
-      <div className="digits">
-        <span>{s.hour24 ? String(hour).padStart(2, '0') : hour % 12 || 12}</span>
-        <b>:</b>
-        <span>{String(now.getMinutes()).padStart(2, '0')}</span>
-        {!s.hour24 && <small>{hour >= 12 ? 'PM' : 'AM'}</small>}
+  const shift = offset
+    ? { transform: 'translate(' + ((offset % 7) - 3) + 'px,' + ((offset % 5) - 2) + 'px)' }
+    : {}
+  const clock = (
+    <div className="when" style={shift}>
+      <div className="digits" role="img" aria-label={(hours + ':' + mins + ' ' + half).trim()}>
+        <Digits text={hours} />
+        <b key={data?.time}>:</b>
+        <Digits text={mins} />
+        {half && <small>{half}</small>}
       </div>
       <div className="date">
         {now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}
       </div>
     </div>
   )
+  if (!standby) return clock
+  return (
+    <>
+      <div className="seconds" style={shift}>
+        <SecondHand key={mins + still()} />
+      </div>
+      {clock}
+    </>
+  )
+}
+/** Goes around once a minute. Every minute starts a new one, and so does the end of a pause in
+    which nothing moved. So it is never late. */
+function SecondHand() {
+  const [passed] = useState(() => -(Date.now() % 60000) + 'ms')
+  return <i style={{ animationDelay: passed }} />
 }
 export function Spark({
   id,
@@ -238,21 +266,17 @@ export function Spark({
   full?: boolean
   limit?: number
 }) {
-  const { history } = useDock()
+  const { history, s } = useDock()
   const end = history.at(-1)?.time || 0
   const points = history.slice(-limit).filter((p) => p.time >= end - limit * 2000)
+  const start = points[0]?.time || 0
   const nums = points.map((p) => p[id]).filter((x): x is number => x != null && Number.isFinite(x))
-  if (nums.length < 2)
-    return (
-      <div className="noSpark">
-        {full ? (nums.length ? 'Collecting readings…' : 'No readings in this range') : ''}
-      </div>
-    )
   const max = Math.max(...nums, ['%', '°C'].includes(units[id]) ? 100 : 1)
-  const start = points[0].time
   const segments: { x: number; y: number }[][] = []
   let prev = 0
-  for (const p of points) {
+  // While the large chart glides, the readings that just left it still fill its left edge.
+  const older = full ? history.slice(-points.length - 3, -points.length) : []
+  for (const p of [...older, ...points]) {
     const v = p[id]
     if (v == null || !Number.isFinite(v)) {
       prev = 0
@@ -264,8 +288,25 @@ export function Spark({
     segments.at(-1)!.push({ x, y })
     prev = p.time
   }
-  return (
+  // The heights of the last two points, if the last reading is there.
+  const tail =
+    prev === end
+      ? segments
+          .at(-1)!
+          .slice(-2)
+          .map((p) => p.y * 2)
+      : []
+  // Over six minutes, one reading is not even two pixels.
+  const [line, tip] = useGlide(full && limit <= 30, start, end, tail)
+  if (nums.length < 2)
+    return (
+      <div className="noSpark">
+        {full ? (nums.length ? 'Collecting readings…' : 'No readings in this range') : ''}
+      </div>
+    )
+  const chart = (
     <svg
+      ref={line}
       viewBox="0 0 300 50"
       className="spark"
       preserveAspectRatio="none"
@@ -280,6 +321,22 @@ export function Spark({
         units[id]
       }
     >
+      {full && (
+        <linearGradient id="glow" x1="0" x2="0" y1="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".42" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      )}
+      {full && units[id] === '°C' && (
+        <line
+          x2="300"
+          y1={46 - (s.alert / max) * 42}
+          y2={46 - (s.alert / max) * 42}
+          stroke="var(--danger)"
+          strokeDasharray="4 5"
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
       {segments.map((segment, i) => {
         const coords = segment.map((p) => p.x + ',' + p.y).join(' ')
         const first = segment[0],
@@ -290,8 +347,8 @@ export function Spark({
           <g key={i}>
             <polygon
               points={first.x + ',50 ' + coords + ' ' + last.x + ',50'}
-              opacity=".085"
-              fill="currentColor"
+              opacity={full ? 1 : 0.085}
+              fill={full ? 'url(#glow)' : 'currentColor'}
             />
             <polyline
               points={coords}
@@ -307,31 +364,50 @@ export function Spark({
       })}
     </svg>
   )
+  if (!full) return chart
+  return (
+    <>
+      {chart}
+      <small>
+        {fmt(max)} {units[id]}
+      </small>
+      {tail.length > 0 && (
+        <i ref={tip} className="tip" style={{ transform: 'translateY(' + tail.at(-1) + '%)' }} />
+      )}
+    </>
+  )
 }
 export function Tile({
   id,
   wide = false,
+  place,
   onClick,
 }: {
   id: Metric
   wide?: boolean
+  place: number
   onClick: () => void
 }) {
-  const { data, s } = useDock(),
+  const { data, hot } = useDock(),
     value = data?.[id],
     Icon = icons[id]
   const clock = units[id] === 'MHz'
   const unit = clock ? 'GHz' : id === 'fps' ? '' : units[id]
-  const reading =
-    clock && value != null ? fmt(value / 1000, 2) : fmt(value, unit === 'Mbps' ? 1 : 0)
+  const amount = clock && value != null ? value / 1000 : value
+  const digits = clock ? 2 : unit === 'Mbps' ? 1 : 0
+  // Counts how often the reading rose, so that each time the tip of its bar glows once.
+  const before = useRef(value),
+    rises = useRef(0)
+  if (value != null && value - (before.current ?? value) >= 3) rises.current++
+  before.current = value
   return (
     <button
-      className={
-        'tile ' + (wide ? 'wide' : '') + (unit === '°C' && Number(value) >= s.alert ? ' hot' : '')
-      }
+      className={'tile ' + (wide ? 'wide' : '') + (hot[id] ? ' hot' : '')}
       aria-label={
-        labels[id] + (value == null ? ' unavailable. View details' : ' ' + reading + ' ' + unit)
+        labels[id] +
+        (value == null ? ' unavailable. View details' : ' ' + fmt(amount, digits) + ' ' + unit)
       }
+      style={{ '--n': place } as CSSProperties}
       onClick={onClick}
     >
       <span className="measure">
@@ -339,7 +415,7 @@ export function Tile({
         {labels[id]}
       </span>
       <span className="value">
-        {reading}
+        {digits ? fmt(amount, digits) : <Count value={amount} />}
         <small>{value != null ? unit : ''}</small>
       </span>
       {value != null && (
@@ -347,7 +423,9 @@ export function Tile({
           <Spark id={id} />
           {unit === '%' && (
             <span className="segments">
-              <i style={{ width: value + '%' }} />
+              <i style={{ transform: 'scaleX(' + value / 100 + ')' }}>
+                {rises.current > 0 && <u key={rises.current} />}
+              </i>
             </span>
           )}
         </>
@@ -450,6 +528,14 @@ export function Media({ compact = false }: { compact?: boolean }) {
           {m?.title || 'Nothing playing'}
           <small>{m?.artist || 'Windows media'}</small>
         </span>
+        {m?.playing && !compact && (
+          <b className="beat" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </b>
+        )}
       </div>
       <div className="row transport">
         {(
@@ -473,10 +559,10 @@ export function Media({ compact = false }: { compact?: boolean }) {
         ))}
       </div>
       {!compact && m && m.duration > 0 && (
-        <div className="row">
-          {minutes(m.position)}
+        <div className="row times">
+          <span>{minutes(m.position)}</span>
           <progress max={m.duration} value={m.position} />
-          {minutes(m.duration)}
+          <span>{minutes(m.duration)}</span>
         </div>
       )}
     </div>
@@ -484,16 +570,18 @@ export function Media({ compact = false }: { compact?: boolean }) {
 }
 export function FocusTimer() {
   const { s, update } = useDock()
-  const left = s.end ? Math.max(0, Math.ceil((s.end - Date.now()) / 1000)) : s.left
+  // A session that is over waits for its message to be closed, but the next one can start.
+  const running = s.end > Date.now()
+  const left = running ? Math.ceil((s.end - Date.now()) / 1000) : s.end ? s.focus * 60 : s.left
   return (
     <div className="timer">
       <strong>{minutes(left)}</strong>
       <div className="row">
         <button
           className="primary"
-          onClick={() => update(s.end ? { end: 0, left } : { end: Date.now() + left * 1000 })}
+          onClick={() => update(running ? { end: 0, left } : { end: Date.now() + left * 1000 })}
         >
-          {s.end ? 'Pause' : left === s.focus * 60 ? 'Start' : 'Resume'}
+          {running ? 'Pause' : left === s.focus * 60 ? 'Start' : 'Resume'}
         </button>
         <button onClick={() => update({ end: 0, left: s.focus * 60 })}>Reset</button>
       </div>
@@ -562,9 +650,10 @@ const pcStates: Record<string, string> = {
   Stranger: 'Check on Windows',
 }
 function PC({ name, pc, here = false }: { name: string; pc: OtherPC; here?: boolean }) {
-  const { s } = useDock()
+  const { s, hot } = useDock()
   const on = pc.state === 'Live'
   const temp = Math.max(pc.cpuTemp ?? -1, pc.gpuTemp ?? -1)
+  const warm = here ? hot.cpuTemp || hot.gpuTemp : temp >= s.alert
   const readings: [string, number | undefined, string][] = [
     ['CPU', pc.cpu, '%'],
     ['GPU', pc.gpu, '%'],
@@ -592,7 +681,7 @@ function PC({ name, pc, here = false }: { name: string; pc: OtherPC; here?: bool
       {on && (
         <div className="pcReadings">
           {readings.map(([label, value, unit]) => (
-            <span key={label} className={unit === '°C' && temp >= s.alert ? 'hot' : ''}>
+            <span key={label} className={unit === '°C' && warm ? 'hot' : ''}>
               <small>{label}</small>
               <b>
                 {fmt(value)}
@@ -634,13 +723,19 @@ export function Dock() {
       <section className="clockPane">
         {s.profile === 'Focus' ? <FocusTimer /> : <Clock />}
         {s.profile !== 'Focus' && <WeatherLine />}
-        <button className="net" onClick={() => inspect('down')} aria-label="Network activity">
-          <span>
-            <ArrowDown />
+        <button
+          className="net"
+          onClick={() => inspect('down')}
+          aria-label={
+            'Network activity, ' + fmt(data?.down, 1) + ' down, ' + fmt(data?.up, 1) + ' up'
+          }
+        >
+          <span className={(data?.down || 0) >= 1 ? 'busy' : ''}>
+            <ArrowDown key={data?.time} />
             {fmt(data?.down, 1)}
           </span>
-          <span>
-            <ArrowUp />
+          <span className={(data?.up || 0) >= 1 ? 'busy' : ''}>
+            <ArrowUp key={data?.time} />
             {fmt(data?.up, 1)}
           </span>
           <small>Mbps</small>
@@ -662,8 +757,8 @@ export function Dock() {
         </section>
       ) : (
         <section className="tiles">
-          {layout.map((it) => (
-            <Tile key={it.id} {...it} onClick={() => inspect(it.id)} />
+          {layout.map((it, i) => (
+            <Tile key={it.id} {...it} place={i} onClick={() => inspect(it.id)} />
           ))}
         </section>
       )}

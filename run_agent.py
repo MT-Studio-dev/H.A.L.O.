@@ -168,6 +168,7 @@ def check():
                         telemetry=bool(live.values),
                         frameView=live.frameview.status,
                         cpuTemperature=live.values.get("cpuTemp") is not None,
+                        cpuClock=live.values.get("cpuClock"),
                         fanSpeed=live.values.get("fanRpm") is not None,
                         sound=bool(live.audio),
                         gpu=live.values.get("gpu") is not None,

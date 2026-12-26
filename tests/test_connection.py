@@ -202,7 +202,7 @@ def test_panel_recovers_after_dhcp_and_restart(tmp_path, monkeypatch, tk_app):
     monkeypatch.setattr(desktop, "addresses", lambda: online)
     monkeypatch.setattr(desktop, "network_keys", lambda: keys)
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     workers = []
 
     def start(_store, ip, stable=False, **_):
@@ -255,7 +255,7 @@ def test_editor_saves_only_selected_row_and_cancel_does_nothing(
     two = store.add("iPhone", ["power"])
     monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY]))
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     root = desktop.tk.Toplevel(tk_app)
     root.withdraw()
     try:
@@ -301,7 +301,7 @@ def test_panel_waits_for_original_adapter(tmp_path, monkeypatch, tk_app):
     online = dict([LOCAL_ONLY, ETH])
     monkeypatch.setattr(desktop, "addresses", lambda: offline)
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     server = double()
     stop = threading.Event()
     server.run = lambda: stop.wait(2)
@@ -349,7 +349,7 @@ def test_port_conflict_recovers_pairing_on_same_adapter(tmp_path, monkeypatch, t
     online = dict([LOCAL_ONLY, ETH])
     monkeypatch.setattr(desktop, "addresses", lambda: online)
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -472,7 +472,7 @@ def test_panel_tolerates_a_brief_network_lookup_failure(tmp_path, monkeypatch, t
     monkeypatch.setattr(desktop, "addresses", lambda: online)
     monkeypatch.setattr(desktop, "network_keys", lambda: keys)
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     starts = []
 
     def start(_store, ip, stable=False, **_):
@@ -523,7 +523,7 @@ def test_panel_keeps_refreshing_after_an_error(tmp_path, monkeypatch, tk_app):
     certificates(tmp_path, IP)
     monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY]))
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     log = Mock()
     monkeypatch.setattr(desktop, "log", log)
     root = desktop.tk.Toplevel(tk_app)
@@ -559,7 +559,7 @@ def phone_panel(tmp_path, monkeypatch, tk_app):
     monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY, ETH]))
     monkeypatch.setattr(desktop, "network_keys", lambda: {IP: KEY})
     monkeypatch.setattr(desktop, "Store", lambda: store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     monkeypatch.setattr(
         desktop, "create_server", lambda *_a, **_k: (server, "https://test:8765", ca)
     )
@@ -749,7 +749,7 @@ def desk(tmp_path, monkeypatch, tk_app):
     monkeypatch.setattr(desktop, "network_keys", lambda: dict(state.keys))
     monkeypatch.setattr(desktop, "slept", lambda: state.asleep)
     monkeypatch.setattr(desktop, "Store", lambda: state.store)
-    monkeypatch.setattr(desktop.pystray, "Icon", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
     monkeypatch.setattr(desktop, "create_server", create)
     monkeypatch.setattr(desktop, "port_in_use", lambda _ip: False)
     monkeypatch.setattr(desktop.messagebox, "askokcancel", lambda *_a, **_k: True)
@@ -1034,6 +1034,64 @@ def test_panel_returns_to_the_chosen_network(desk):
     for _ in range(2):
         desk.move([NEW, WLAN], {NEW[1]: KEY, WLAN[1]: WLAN_KEY})
     assert desk.starts[-1][0] == NEW[1]
+
+
+def test_windows_says_when_phones_cannot_connect_for_a_while(desk):
+    remember_connection(desk.store.folder, *ETH, KEY)
+    panel = desk.build()
+    tray = panel.tray
+    desk.move([], {})
+    panel.update_view()
+    panel.waiting -= 29
+    panel.update_view()
+    tray.notify.assert_not_called()
+    panel.waiting -= 2
+    for _ in range(3):
+        panel.update_view()
+    tray.notify.assert_called_once()
+    text, title = tray.notify.call_args.args
+    # Windows cuts off anything longer.
+    assert "press Connect" in text and len(text) < 256 and len(title) < 64
+    assert "Waiting" in tray.title
+
+    # A laptop that wakes up at the same place several times a day says it once.
+    desk.asleep += 3600
+    panel.update_view()
+    tray.notify.assert_called_once()
+    tray.remove_notification.assert_not_called()
+    assert "Waiting" in tray.title
+
+    desk.move([ETH], {IP: KEY})
+    panel.update_view()
+    tray.remove_notification.assert_called_once()
+    assert tray.title == "H.A.L.O."
+
+    # After sleep the network gets its time again before the next message.
+    desk.move([], {})
+    panel.update_view()
+    panel.waiting -= 31
+    desk.asleep += 3600
+    panel.update_view()
+    tray.notify.assert_called_once()
+    panel.waiting -= 31
+    panel.update_view()
+    assert tray.notify.call_count == 2
+
+
+def test_a_click_on_the_windows_message_opens_the_window():
+    opened = []
+    entry = desktop.pystray.MenuItem("Open", lambda: opened.append(1), default=True)
+    icon = desktop.Tray("HALO", menu=desktop.pystray.Menu(entry))
+    icon.update_menu()
+
+    def windows_says(event):
+        icon._message_handlers[0x40B](0, event)
+        return len(opened)
+
+    # The message appears, is taken back, or fades away unseen.
+    assert [windows_says(event) for event in (0x402, 0x403, 0x404)] == [0, 0, 0]
+    # A click on the message, and one on the icon itself.
+    assert [windows_says(event) for event in (0x405, 0x202)] == [1, 2]
 
 
 def test_connect_remembers_every_confirmed_network(desk):

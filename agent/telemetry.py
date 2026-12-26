@@ -4,9 +4,11 @@ import ctypes
 import logging
 import socket
 import time
+import weakref
 
 import psutil
 import pynvml as nv
+import win32pdh
 
 log = logging.getLogger(__name__)
 
@@ -102,10 +104,36 @@ def traffic(current, previous):
     ]
 
 
+class CpuClock:
+    """The average of all cores, as in Task Manager. On Windows, psutil only knows the base clock."""
+
+    def __init__(self):
+        self.query = win32pdh.OpenQuery()
+        weakref.finalize(self, win32pdh.CloseQuery, self.query)
+        self.speed = win32pdh.AddEnglishCounter(
+            self.query, r"\Processor Information(_Total)\% Processor Performance"
+        )
+        win32pdh.CollectQueryData(self.query)
+        self.last, self.mhz = time.monotonic(), None
+
+    def read(self):
+        # Windows compares two looks at the CPU. Right after each other they say nothing.
+        if time.monotonic() - self.last < 0.5:
+            return self.mhz
+        self.last = time.monotonic()
+        win32pdh.CollectQueryData(self.query)
+        # More than 100 % of the base clock is normal.
+        kind = win32pdh.PDH_FMT_DOUBLE | win32pdh.PDH_FMT_NOCAP100
+        percent = win32pdh.GetFormattedCounterValue(self.speed, kind)[1]
+        self.mhz = round(psutil.cpu_freq().max * percent / 100) or None
+        return self.mhz
+
+
 class Monitor:
     def __init__(self, cfg):
         self.host = cfg.get("name") or socket.gethostname()
         self.last = counters()
+        self.clock = None
         self.cfg = cfg
         self.slow = {"drives": [], "processes": []}
         self.running_sensors = frozenset()
@@ -113,6 +141,9 @@ class Monitor:
         psutil.cpu_percent(percpu=True)
 
     def scan(self, elapsed):
+        # Opening this counter can take half a second, which no reading should wait for. Windows
+        # may also refuse it for a moment, so the next scan tries again.
+        self.clock = self.clock or safe(CpuClock)
         processes = []
         current = {}
         providers = set()
@@ -149,7 +180,6 @@ class Monitor:
         self.slow = {
             "drives": drives(),
             "processes": heavy,
-            "cpuClock": safe(lambda: round(psutil.cpu_freq().current)),
         }
 
     def sample(self, include_scan=True):
@@ -173,6 +203,7 @@ class Monitor:
             uptime=ctypes.windll.kernel32.GetTickCount64() // 1000,
             cpu=round(sum(cores) / max(1, len(cores)), 1),
             cores=cores,
+            cpuClock=safe(lambda: self.clock.read()),
             ram=mem.percent,
             ramTotal=round(mem.total / 2**30, 1),
             ramFree=round(mem.available / 2**30, 1),

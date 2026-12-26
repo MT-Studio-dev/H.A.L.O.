@@ -28,6 +28,11 @@ export const measures = [
   'gpuClock',
 ] as const
 export type Metric = (typeof measures)[number]
+/** The hotter part. One that has reached its limit comes before one that has not. */
+export function hottest(d: Partial<Data> | null, hot: Partial<Record<Metric, number>>) {
+  const rank = (id: Metric) => (d?.[id] ?? -1) + (hot[id] ? 1000 : 0)
+  return rank('cpuTemp') >= rank('gpuTemp') ? 'cpuTemp' : 'gpuTemp'
+}
 export const labels: Record<Metric, string> = {
   cpu: 'CPU',
   gpu: 'GPU',
@@ -105,6 +110,7 @@ export type Settings = {
   awake: boolean
   idle: number
   shift: boolean
+  motion: boolean
   refresh: number
   alert: number
   macros: Macro[]
@@ -134,6 +140,7 @@ export const defaults: Settings = {
   awake: false,
   idle: 0,
   shift: true,
+  motion: true,
   refresh: 2,
   alert: 85,
   macros: [],
@@ -313,7 +320,8 @@ export function useSettings() {
     window.addEventListener('storage', follow)
     return () => window.removeEventListener('storage', follow)
   }, [])
-  const update = (v: Partial<Settings>) => set((old) => ({ s: { ...old.s, ...v }, mine: true }))
+  const update: Save = (v) =>
+    set((old) => ({ s: { ...old.s, ...(typeof v === 'function' ? v(old.s) : v) }, mine: true }))
   return { s, update, warning }
 }
 export function useLive(interval: number) {
@@ -511,7 +519,6 @@ export function useLive(interval: number) {
     history,
     status,
     fresh,
-    away,
     refresh: () => {
       fresh.current = 0
       setStatus('connecting')
@@ -526,4 +533,12 @@ export const minutes = (v: number) =>
   Math.floor(v / 60) + ':' + String(Math.floor(v % 60)).padStart(2, '0')
 export const timeOf = (dt: Date) =>
   String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0')
-export type Save = (v: Partial<Settings>) => void
+/** When a reminder is due. The date only matters on another day. */
+export const dueAt = (task: Task, now: Date, hour24: boolean) => {
+  const due = new Date(task.due)
+  const day: Intl.DateTimeFormatOptions =
+    due.toDateString() === now.toDateString() ? {} : { day: 'numeric', month: 'short' }
+  return due.toLocaleString([], { ...day, hour: 'numeric', minute: '2-digit', hour12: !hour24 })
+}
+/** Changes some settings. A function gets the latest ones. */
+export type Save = (v: Partial<Settings> | ((s: Settings) => Partial<Settings>)) => void

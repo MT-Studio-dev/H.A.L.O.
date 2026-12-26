@@ -1,0 +1,400 @@
+/* Everything that moves refers to the halo of the logo: things orbit, sweep around a ring or slide
+   along a line. On the dock, each reading is a beat. Everything moves on for about a second and
+   then rests until the next one, so the phone does not draw all day, and nothing moves when the
+   PC is away. Nothing grows out of its own box, because the dock checks whether everything fits.
+   Nothing starts invisible either: iOS sometimes takes an open app for a hidden one and stops at
+   the first frame. */
+.halo {
+  --out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --beat: 0.9s cubic-bezier(0.45, 0.05, 0.25, 1);
+  --run: running;
+}
+/* Only the loading sign, music and the second hand go on forever. */
+.halo[data-live='false'] {
+  --run: paused;
+}
+@keyframes orbit {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0.35;
+  }
+}
+@keyframes grow {
+  from {
+    opacity: 0.35;
+    transform: scale(0.94);
+  }
+}
+
+/* Logo. While the page looks for the PC, it is the sign for that. */
+.brand i {
+  transform: rotate(calc(var(--beats) * 40deg));
+  transition: transform var(--beat);
+}
+.loading .brand i {
+  animation: orbit 1.5s linear infinite;
+}
+
+/* The PC is back: two ripples. */
+.dot {
+  position: relative;
+}
+.halo[data-waking] .dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  animation: ripple 0.8s ease-out 2;
+}
+@keyframes ripple {
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.4);
+  }
+}
+
+/* Pages come from the side of their tab. The highlight slides there, and the wallpaper gives way
+   a little. */
+.page {
+  height: 100%;
+  margin: 0 -3px;
+  padding: 0 3px;
+  overflow-x: clip;
+}
+.page > div {
+  animation: enter 0.36s var(--out);
+}
+@keyframes enter {
+  from {
+    opacity: 0.35;
+    transform: translateX(calc(var(--way) * 28px));
+  }
+}
+nav {
+  position: relative;
+}
+nav::before {
+  content: '';
+  position: absolute;
+  top: var(--lip);
+  bottom: 0;
+  left: 0;
+  width: calc((100% - 16px) / 5);
+  border-radius: calc(var(--rad) * 0.7);
+  background: var(--card);
+  transform: translateX(calc(var(--tab) * (100% + 4px)));
+  transition: transform 0.36s var(--out);
+}
+nav button {
+  position: relative;
+}
+nav button[aria-current] svg {
+  animation: grow 0.36s var(--out);
+}
+.halo::before {
+  inset: 0 -24px;
+  transform: translateX(calc((2 - var(--tab)) * 10px));
+  transition: transform 0.7s var(--out);
+}
+
+/* Clock. A digit that changes turns over like the leaf of a calendar. */
+.turn {
+  display: inline-block;
+  font-style: normal;
+  transform-origin: 50% 85%;
+  animation: turn 0.48s var(--out);
+}
+@keyframes turn {
+  from {
+    opacity: 0.4;
+    transform: perspective(4em) rotateX(-55deg);
+  }
+}
+.clockPane .digits b {
+  animation: blink var(--beat);
+}
+@keyframes blink {
+  45% {
+    opacity: 0.4;
+  }
+}
+
+/* Readings on the dock: the number counts, the bar slides, and its tip glows if it rose. */
+.page .tile {
+  animation: grow 0.42s var(--out) backwards;
+  animation-delay: calc(var(--n) * 50ms);
+}
+.segments i {
+  transition: transform 0.8s ease-in-out;
+}
+.segments u {
+  position: absolute;
+  inset: 0 0 0 84%;
+  background: var(--text);
+  opacity: 0;
+  animation: glow 0.9s ease-out;
+}
+@keyframes glow {
+  30% {
+    opacity: 0.8;
+  }
+}
+/* The PC came back: like the needles of a car, the bars run up to full and settle. */
+.halo[data-waking] .segments i {
+  animation: ignite 1.25s cubic-bezier(0.45, 0.05, 0.25, 1) backwards;
+  animation-delay: calc(var(--n) * 70ms);
+}
+@keyframes ignite {
+  0% {
+    transform: scaleX(0);
+  }
+  34%,
+  40% {
+    transform: scaleX(1);
+  }
+}
+.spark {
+  transform-origin: 0 50%;
+  animation: draw 0.7s var(--out);
+}
+@keyframes draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+/* Traffic: the arrow leaves in its direction and comes in again on the other side. */
+.net .busy svg {
+  animation: pass var(--beat);
+}
+.net .busy {
+  --far: 7px;
+}
+.net .busy:nth-child(2) {
+  --far: -7px;
+}
+@keyframes pass {
+  45% {
+    opacity: 0;
+    transform: translateY(var(--far));
+  }
+  46% {
+    opacity: 0;
+    transform: translateY(calc(var(--far) * -1));
+  }
+}
+
+/* Monitor. The rings and marks are drawn in halo.tsx, which also sends the satellite on. */
+.rings > i {
+  transition: transform 3s linear;
+}
+.rings .core {
+  transition: transform 0.35s var(--out);
+}
+.rings text {
+  transition: fill 0.35s;
+}
+.live {
+  transition: opacity 0.4s;
+}
+.halo[data-live='false'] .live {
+  opacity: 0.45;
+}
+.legend > div {
+  animation: fade 0.3s 0.25s backwards;
+}
+.flow i {
+  transform: translateX(-100%);
+  animation: flow var(--beat);
+}
+.up .flow i {
+  animation-direction: reverse;
+}
+@keyframes flow {
+  to {
+    transform: translateX(32cqw);
+  }
+}
+
+/* Music */
+.beat {
+  display: flex;
+  gap: 3px;
+  align-items: end;
+  height: 20px;
+  margin-left: auto;
+  flex: none;
+}
+.beat i {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: 50% 100%;
+  /* One long loop, because the page wakes up at the end of each. */
+  animation: beat 6s ease-in-out infinite var(--run);
+}
+.beat i:nth-child(2) {
+  animation-delay: -1.7s;
+}
+.beat i:nth-child(3) {
+  animation-delay: -3.1s;
+}
+.beat i:nth-child(4) {
+  animation-delay: -4.6s;
+}
+@keyframes beat {
+  0%,
+  100% {
+    transform: scaleY(0.25);
+  }
+  12% {
+    transform: scaleY(0.9);
+  }
+  24% {
+    transform: scaleY(0.4);
+  }
+  38% {
+    transform: scaleY(1);
+  }
+  52% {
+    transform: scaleY(0.3);
+  }
+  66% {
+    transform: scaleY(0.8);
+  }
+  80% {
+    transform: scaleY(0.5);
+  }
+}
+
+/* Panels and messages */
+dialog[open] {
+  animation: sheet 0.34s var(--out);
+}
+dialog[open]::backdrop {
+  animation: fade 0.25s;
+}
+@keyframes sheet {
+  from {
+    opacity: 0.35;
+    transform: translateY(28px) scale(0.97);
+  }
+}
+.toast {
+  animation: rise 0.3s var(--out);
+}
+@keyframes rise {
+  from {
+    opacity: 0.35;
+    translate: 0 14px;
+  }
+}
+.due {
+  animation: drop 0.42s var(--out);
+}
+.due.leaving {
+  opacity: 0;
+  translate: 0 -20px;
+  transition: 0.22s ease-in;
+}
+@keyframes drop {
+  from {
+    opacity: 0.35;
+    translate: 0 -20px;
+  }
+}
+/* Twice at first and again every minute, see main.tsx. */
+.due svg:first-child {
+  transform-origin: 50% 10%;
+  animation: swing 1.3s ease-in-out 0.4s 2;
+}
+@keyframes swing {
+  15% {
+    transform: rotate(16deg);
+  }
+  35% {
+    transform: rotate(-14deg);
+  }
+  55% {
+    transform: rotate(9deg);
+  }
+  75% {
+    transform: rotate(-5deg);
+  }
+}
+.alert i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 2px solid var(--danger);
+  opacity: 0;
+  animation: spread 1.6s ease-out 3;
+}
+@keyframes spread {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.12, 1.6);
+  }
+}
+
+/* Background rings of the logo, with satellites that take their time */
+.sky i:nth-child(-n + 3)::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.55;
+  transform: rotate(calc(var(--at) - var(--beats) * var(--step))) translateX(calc(var(--wide) / 2));
+  transition: transform var(--beat);
+}
+.sky i:nth-child(1) {
+  --at: 190deg;
+  --step: 16deg;
+}
+.sky i:nth-child(2) {
+  --at: 140deg;
+  --step: 10deg;
+}
+.sky i:nth-child(3) {
+  --at: 100deg;
+  --step: 7deg;
+}
+
+/* Standby: the satellite is the second hand. It passes the top when the minute changes, and it
+   ticks, because the phone may show this all night. */
+.seconds i {
+  animation: orbit 60s steps(60) infinite;
+}
+
+/* The switch under Settings → Display, or the one in the settings of the phone */
+.halo[data-motion='off'],
+.halo[data-motion='off']::before,
+.halo[data-motion='off'] *,
+.halo[data-motion='off'] *::before,
+.halo[data-motion='off'] *::after,
+.halo[data-motion='off'] *::backdrop {
+  animation: none !important;
+  transition: none !important;
+}
+.halo[data-motion='off']::before {
+  transform: none;
+}

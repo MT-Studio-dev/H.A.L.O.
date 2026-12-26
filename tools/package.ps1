@@ -19,4 +19,4 @@ if (Test-Path ".\README.md") { Copy-Item -LiteralPath ".\README.md" -Destination
 $previewDir = Join-Path $OutputDir "docs\preview"
 New-Item -ItemType Directory -Path $previewDir -Force | Out-Null
 Copy-Item -LiteralPath ".\docs\SETUP.md" -Destination (Join-Path $OutputDir "docs") -Force
-Copy-Item -LiteralPath ".\docs\preview\orbit-landscape.png",".\docs\preview\orbit-portrait.png",".\docs\preview\weather.png" -Destination $previewDir -Force
+Copy-Item -LiteralPath ".\docs\preview\orbit-landscape.png",".\docs\preview\orbit-portrait.png",".\docs\preview\monitor.png",".\docs\preview\weather.png" -Destination $previewDir -Force

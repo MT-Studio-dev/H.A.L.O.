@@ -13,260 +13,9 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
-import {
-  API,
-  fmt,
-  labels,
-  units,
-  sensorGroups,
-  sensorHelp,
-  message,
-  profiles,
-  request,
-  type Metric,
-  type Macro,
-} from './model'
-import { Box, Media, Volume, Quick, Spark, useDock } from './ui'
+import { API, message, profiles, request, type Macro } from './model'
+import { Box, Media, Volume, Quick, useDock } from './ui'
 
-export function MonitorPage({ metric }: { metric: Metric }) {
-  const { data: d, history, s } = useDock()
-  const [key, choose] = useState<Metric>(metric)
-  const [sort, by] = useState<'ram' | 'cpu'>('cpu')
-  const [range, setRange] = useState(180)
-  if (!d) return <p>Waiting for PC data…</p>
-  const last = history.at(-1)?.time || 0
-  const values = history.slice(-range).filter((v) => v.time >= last - range * 2000)
-  const nums = values.map((p) => p[key]).filter((n): n is number => n != null && Number.isFinite(n))
-  const group = sensorGroups[0].includes(key) ? 0 : 1
-  const avg = nums.reduce((sum, v) => sum + v, 0) / nums.length
-  const batteryTime = d.batteryMinutes
-  const elapsed = Math.max(0, Math.round((last - (values[0]?.time || last)) / 1000))
-  return (
-    <div className="columns">
-      <Box
-        title="Performance"
-        extra={
-          <select
-            aria-label="History length"
-            value={range}
-            onChange={(e) => setRange(+e.target.value)}
-          >
-            <option value={30}>1 minute</option>
-            <option value={180}>6 minutes</option>
-          </select>
-        }
-      >
-        <div className="metricGroups" role="group" aria-label="Readings">
-          {['Performance', 'Sensors'].map((name, i) => (
-            <button
-              key={name}
-              aria-pressed={group === i}
-              onClick={() => choose(sensorGroups[i][0])}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-        <div className="grid3">
-          {sensorGroups[group].map((id) => (
-            <button
-              key={id}
-              aria-label={labels[id]}
-              aria-pressed={id === key}
-              className="stat"
-              onClick={() => choose(id)}
-            >
-              {labels[id]}
-              <b>
-                {fmt(d[id], ['MHz', 'rpm'].includes(units[id]) ? 0 : 1)}
-                {d[id] != null && <span className="statUnit">{units[id]}</span>}
-              </b>
-            </button>
-          ))}
-        </div>
-        <div className="line">
-          <strong>{labels[key]}</strong>
-          <small>{d[key] == null ? 'Sensor unavailable' : fmt(d[key], 1) + ' ' + units[key]}</small>
-        </div>
-        {d[key] == null && (
-          <small className="sensorHelp">
-            {sensorHelp[key] || 'Waiting for the PC to report this reading.'}
-          </small>
-        )}
-        <div className="chart">
-          <Spark id={key} full limit={range} />
-        </div>
-        <div className="line">
-          <small>
-            {elapsed >= 60 ? Math.floor(elapsed / 60) + 'm ' + (elapsed % 60) + 's' : elapsed + 's'}{' '}
-            ago
-          </small>
-          <small>Latest sample</small>
-        </div>
-        {nums.length > 0 && (
-          <div className="rangeStats">
-            {[
-              ['Low', Math.min(...nums)],
-              ['Average', avg],
-              ['Peak', Math.max(...nums)],
-            ].map(([name, val]) => (
-              <div key={name}>
-                <small>{name}</small>
-                <b>{fmt(Number(val), 1)}</b>
-              </div>
-            ))}
-          </div>
-        )}
-        {key === 'fanRpm' && d.fanRpm != null && (
-          <small>Fastest reported fan{d.fanSource ? ' · ' + d.fanSource : ''}</small>
-        )}
-        {key === 'cpuTemp' && d.cpuTempSource && <small>{d.cpuTempSource}</small>}
-        {key === 'fps' && d.fpsSource && (
-          <small>{[d.fpsApp, d.fpsSource].filter(Boolean).join(' · ')}</small>
-        )}
-        {key === 'cpuClock' && (
-          <small>
-            Clock speed reported by Windows or your sensor provider. Windows can return the base
-            clock.
-          </small>
-        )}
-      </Box>
-      {d.battery != null && (
-        <Box title="PC battery" extra={<strong className="ok">{fmt(d.battery)}%</strong>}>
-          <progress aria-label="PC battery level" max="100" value={d.battery} />
-          <small>
-            {d.plugged
-              ? 'Connected to power'
-              : d.plugged === false
-                ? 'On battery'
-                : 'Power source unknown'}
-            {d.plugged === false && batteryTime != null
-              ? ' · About ' +
-                Math.floor(batteryTime / 60) +
-                'h ' +
-                (batteryTime % 60) +
-                'm remaining'
-              : ''}
-          </small>
-        </Box>
-      )}
-      <Box title="Hardware">
-        <div className="line">
-          CPU · {d.cores.length} threads <b>{fmt(d.cpuClock)} MHz</b>
-        </div>
-        <div className="threads">
-          {d.cores.map((v, i) => (
-            <span key={i} title={'Thread ' + (i + 1)}>
-              {fmt(v)}%<progress value={v} max="100" />
-            </span>
-          ))}
-        </div>
-        <div className="line">
-          RAM in use
-          <b>
-            {fmt(d.ramTotal - d.ramFree, 1)} / {d.ramTotal} GB
-          </b>
-        </div>
-        <div className="line">
-          Available<b>{d.ramFree} GB</b>
-        </div>
-        <div className="line">
-          CPU temperature<b>{d.cpuTemp == null ? 'Unavailable' : fmt(d.cpuTemp) + ' °C'}</b>
-        </div>
-        {d.cpuTempSource && <small>{d.cpuTempSource}</small>}
-        <div className="line">
-          Frame rate<b>{d.fps == null ? 'Unavailable' : fmt(d.fps, 1) + ' fps'}</b>
-        </div>
-        {d.fpsSource && <small>{[d.fpsApp, d.fpsSource].filter(Boolean).join(' · ')}</small>}
-        <h4>{d.gpuName || 'Graphics'}</h4>
-        <div className="line">
-          Graphics clock<b>{fmt(d.gpuClock)} MHz</b>
-        </div>
-        <div className="line">
-          VRAM
-          <b>
-            {fmt(d.vram)} / {fmt(d.vramTotal)} MB
-          </b>
-        </div>
-        <div className="line">
-          GPU temperature<b>{fmt(d.gpuTemp)} °C</b>
-        </div>
-        <div className="line">
-          GPU power<b>{d.gpuPower == null ? 'Unavailable' : fmt(d.gpuPower, 1) + ' W'}</b>
-        </div>
-        <div className="line">
-          GPU fan<b>{d.gpuFan == null ? 'Unavailable' : fmt(d.gpuFan) + '%'}</b>
-        </div>
-        {d.fans?.map((f, i) => (
-          <div className="line" key={i}>
-            {f.name}
-            <b>{f.rpm} rpm</b>
-          </div>
-        ))}
-        <small>Alert at {s.alert} °C. A dash means no sensor data.</small>
-      </Box>
-      <Box title="Storage & network">
-        {d.drives.map((v) => (
-          <div key={v.name}>
-            <div className="line">
-              {v.name}
-              <b>
-                {v.used} / {v.total} GB
-              </b>
-            </div>
-            <progress max="100" value={v.load} />
-          </div>
-        ))}
-        <div className="line">
-          Read / write
-          <b>
-            {d.read} / {d.write} MB/s
-          </b>
-        </div>
-        <div className="line">
-          Down / up
-          <b>
-            {d.down} / {d.up} Mbps
-          </b>
-        </div>
-        <div className="line">
-          TCP latency<b>{fmt(d.ping, 1)} ms</b>
-        </div>
-        <div className="line">
-          Uptime
-          <b>
-            {Math.floor(d.uptime / 3600)}h {Math.floor(d.uptime / 60) % 60}m
-          </b>
-        </div>
-      </Box>
-      <Box
-        title="Top processes"
-        extra={
-          <select
-            aria-label="Sort processes"
-            value={sort}
-            onChange={(e) => by(e.target.value as 'cpu' | 'ram')}
-          >
-            <option value="cpu">CPU</option>
-            <option value="ram">RAM</option>
-          </select>
-        }
-      >
-        {[...d.processes]
-          .sort((a, b) => b[sort] - a[sort])
-          .slice(0, 6)
-          .map((p, i) => (
-            <div className="line" key={i}>
-              <span>{p.name}</span>
-              <small>
-                {p.cpu}% · {p.ram} MB
-              </small>
-            </div>
-          ))}
-      </Box>
-    </div>
-  )
-}
 export function Apps() {
   const { s, run, info, can, open, update } = useDock()
   const pins = s.shortcuts || info.apps
@@ -424,128 +173,140 @@ export function Control() {
   }
   return (
     <div className="columns">
-      <Box title="Audio & display">
-        <Volume />
-        <Quick />
-        <button
-          disabled={!can('control') || data?.audio.mic == null}
-          onClick={() => run('mic', !data?.audio.mic)}
-        >
-          {data?.audio.mic ? <Mic /> : <MicOff />}
-          {data?.audio.mic ? 'Unmute' : 'Mute'} mic
-        </button>
-        <label>
-          Audio output
-          <select
-            value={data?.audio.output || ''}
-            disabled={!can('control') || !Object.keys(info.outputs).length}
-            onChange={(e) => run('output', e.target.value)}
+      <div className="stack">
+        <Box title="Audio & display">
+          <Volume />
+          <Quick />
+          <button
+            disabled={!can('control') || data?.audio.mic == null}
+            onClick={() => run('mic', !data?.audio.mic)}
           >
-            <option value="" disabled>
-              Select device
-            </option>
-            {Object.entries(info.outputs).map(([v, n]) => (
-              <option key={v} value={v}>
-                {n}
+            {data?.audio.mic ? <Mic /> : <MicOff />}
+            {data?.audio.mic ? 'Unmute' : 'Mute'} mic
+          </button>
+          <label>
+            Audio output
+            <select
+              value={data?.audio.output || ''}
+              disabled={!can('control') || !Object.keys(info.outputs).length}
+              onChange={(e) => run('output', e.target.value)}
+            >
+              <option value="" disabled>
+                Select device
               </option>
-            ))}
-          </select>
-        </label>
-        <small>Monitor brightness · supported displays</small>
-        <div className="row equal">
-          {[25, 50, 75, 100].map((n) => (
-            <button key={n} disabled={!can('control')} onClick={() => run('brightness', n)}>
-              {n}%
-            </button>
-          ))}
-        </div>
-        {!info.device.grants.includes('control') && (
-          <small>On Windows, select this device → Edit permissions → PC controls &amp; apps.</small>
-        )}
-      </Box>
-      <Box title="Now playing">
-        <Media />
-      </Box>
-      <Box
-        title="Macros"
-        extra={
-          <button disabled={!can('control')} onClick={() => open('Macros')}>
-            Edit
-          </button>
-        }
-      >
-        {s.macros.map((m, i) => (
-          <button key={i} disabled={!can('control')} onClick={() => macro(m)}>
-            <Zap />
-            {m.name}
-          </button>
-        ))}
-        {!s.macros.length && (
-          <p>Group app launches, volume and output changes under a single button.</p>
-        )}
-      </Box>
-      <Box title="Sharing">
-        <button disabled={!can('share')} onClick={() => open('Sharing')}>
-          <Clipboard />
-          Files, clipboard & screenshots
-        </button>
-        {!info.device.grants.includes('share') && (
-          <p>
-            On Windows, select this device → Edit permissions → Files, clipboard &amp; screenshots.
-          </p>
-        )}
-      </Box>
-      <Box title="Power">
-        <div className="row equal">
-          {(
-            [
-              ['sleep', 'Sleep', Moon],
-              ['restart', 'Restart', RefreshCw],
-              ['shutdown', 'Shut down', Power],
-            ] as const
-          ).map(([k, l, I]) => (
-            <button className="vertical" key={k} onClick={() => power(k)} disabled={!can('power')}>
-              <I />
-              {l}
-            </button>
-          ))}
-        </div>
-        <small>
-          {info.device.grants.includes('power')
-            ? 'Confirmation required for each action.'
-            : 'Enable power access in Edit permissions on Windows.'}
-        </small>
-        {info.wake.map((n) => (
-          <button key={n} disabled={!can('integrations')} onClick={() => run('wake', n)}>
-            Wake {n}
-          </button>
-        ))}
-      </Box>
-      {info.obs && (
-        <Box title="OBS Studio">
-          {(['record', 'stream'] as const).map((k) => {
-            const current = data?.links?.obs?.[k === 'record' ? 'recording' : 'streaming']
-            const text =
-              (current ? 'Stop ' : 'Start ') + (k === 'record' ? 'recording' : 'streaming')
-            return (
-              <button
-                key={k}
-                disabled={!can('integrations') || current == null}
-                onClick={() =>
-                  ask(
-                    text,
-                    () => run('obs', k + (current ? 'Stop' : 'Start')),
-                    'Confirm on ' + data?.host + ' in OBS Studio.',
-                  )
-                }
-              >
-                {text}
+              {Object.entries(info.outputs).map(([v, n]) => (
+                <option key={v} value={v}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <small>Monitor brightness · supported displays</small>
+          <div className="row equal">
+            {[25, 50, 75, 100].map((n) => (
+              <button key={n} disabled={!can('control')} onClick={() => run('brightness', n)}>
+                {n}%
               </button>
-            )
-          })}
-          {!data?.links?.obs && <small>Waiting for OBS WebSocket.</small>}
+            ))}
+          </div>
+          {!info.device.grants.includes('control') && (
+            <small>
+              On Windows, select this device → Edit permissions → PC controls &amp; apps.
+            </small>
+          )}
         </Box>
-      )}
+        <Box title="Power" order={1}>
+          <div className="row equal">
+            {(
+              [
+                ['sleep', 'Sleep', Moon],
+                ['restart', 'Restart', RefreshCw],
+                ['shutdown', 'Shut down', Power],
+              ] as const
+            ).map(([k, l, I]) => (
+              <button
+                className="vertical"
+                key={k}
+                onClick={() => power(k)}
+                disabled={!can('power')}
+              >
+                <I />
+                {l}
+              </button>
+            ))}
+          </div>
+          <small>
+            {info.device.grants.includes('power')
+              ? 'Confirmation required for each action.'
+              : 'Enable power access in Edit permissions on Windows.'}
+          </small>
+          {info.wake.map((n) => (
+            <button key={n} disabled={!can('integrations')} onClick={() => run('wake', n)}>
+              Wake {n}
+            </button>
+          ))}
+        </Box>
+      </div>
+      <div className="stack">
+        <Box title="Now playing">
+          <Media />
+        </Box>
+        <Box
+          title="Macros"
+          extra={
+            <button disabled={!can('control')} onClick={() => open('Macros')}>
+              Edit
+            </button>
+          }
+        >
+          {s.macros.map((m, i) => (
+            <button key={i} disabled={!can('control')} onClick={() => macro(m)}>
+              <Zap />
+              {m.name}
+            </button>
+          ))}
+          {!s.macros.length && (
+            <p>Group app launches, volume and output changes under a single button.</p>
+          )}
+        </Box>
+        <Box title="Sharing">
+          <button disabled={!can('share')} onClick={() => open('Sharing')}>
+            <Clipboard />
+            Files, clipboard & screenshots
+          </button>
+          {!info.device.grants.includes('share') && (
+            <p>
+              On Windows, select this device → Edit permissions → Files, clipboard &amp;
+              screenshots.
+            </p>
+          )}
+        </Box>
+        {info.obs && (
+          <Box title="OBS Studio" order={1}>
+            {(['record', 'stream'] as const).map((k) => {
+              const current = data?.links?.obs?.[k === 'record' ? 'recording' : 'streaming']
+              const text =
+                (current ? 'Stop ' : 'Start ') + (k === 'record' ? 'recording' : 'streaming')
+              return (
+                <button
+                  key={k}
+                  disabled={!can('integrations') || current == null}
+                  onClick={() =>
+                    ask(
+                      text,
+                      () => run('obs', k + (current ? 'Stop' : 'Start')),
+                      'Confirm on ' + data?.host + ' in OBS Studio.',
+                    )
+                  }
+                >
+                  {text}
+                </button>
+              )
+            })}
+            {!data?.links?.obs && <small>Waiting for OBS WebSocket.</small>}
+          </Box>
+        )}
+      </div>
     </div>
   )
 }

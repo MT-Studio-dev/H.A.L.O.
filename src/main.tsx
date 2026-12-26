@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import {
   ChevronDown,
   Activity,
+  BellRing,
   House,
   SlidersHorizontal,
   PanelsTopLeft,
@@ -10,9 +11,13 @@ import {
   ArrowRight,
   TriangleAlert,
   RotateCw,
+  X,
 } from 'lucide-react'
 import {
   defaultLayout,
+  dueAt,
+  fmt,
+  hottest,
   message,
   otherLinks,
   request,
@@ -30,16 +35,20 @@ import {
   DockContext,
   Logo,
   Profiles,
+  nameOf,
   pIcons,
   tabs,
   type Page,
   type Panel,
 } from './ui'
-import { Apps, Control, Macros, MonitorPage, Sharing } from './controls'
+import { Apps, Control, Macros, Sharing } from './controls'
+import { calm, still } from './motion'
+import { MonitorPage } from './monitor'
 import { useForecast, WeatherLine, WeatherPanel } from './weather'
 import { Looks, useSavedLook } from './look'
 import { Devices, LayoutEditor, Network, Options, Workspace } from './options'
 import './style.css'
+import './motion.css'
 
 function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
   const [name, setName] = useState(
@@ -67,13 +76,6 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
   }
   return (
     <main className="welcome">
-      <div className="sky" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-        <i />
-        <i />
-      </div>
       <section>
         <Logo />
         <h1>{offline ? 'PC offline' : 'Pair your display'}</h1>
@@ -144,12 +146,56 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
   )
 }
 
+// Opened from the Home Screen of an iPhone with iOS 26 or later, see [data-hazy].
+const hazy =
+  (navigator as { standalone?: boolean }).standalone === true &&
+  CSS.supports('animation-timeline: scroll()')
+
+/** A reminder stays until somebody taps it. */
+function Due({
+  title,
+  detail,
+  now,
+  close,
+}: {
+  title: string
+  detail: string
+  now: Date
+  close: () => void
+}) {
+  const [leaving, leave] = useState(false)
+  const shown = useRef(performance.now()),
+    latest = useRef(close)
+  latest.current = close
+  return (
+    <div className={'due' + (leaving ? ' leaving' : '')} role="alert">
+      <button
+        onClick={() => {
+          // The second half of a double tap must not close the next one as well.
+          if (leaving || performance.now() - shown.current < 350) return
+          leave(true)
+          setTimeout(() => latest.current(), still() ? 0 : 220)
+        }}
+      >
+        <BellRing key={now.getMinutes()} />
+        <span>
+          <b>{title}</b>
+          <small>{detail}</small>
+        </span>
+        <X aria-label="Close" />
+      </button>
+    </div>
+  )
+}
+
 function App() {
   const { s, update, warning } = useSettings()
-  const { status, info, data, history, fresh, away, refresh, updateAudio } = useLive(s.refresh)
+  const { status, info, data, history, fresh, refresh, updateAudio } = useLive(s.refresh)
   const [now, tick] = useState(new Date()),
     [page, setPage] = useState<Page>('Dock'),
     [panel, open] = useState<Panel>(null)
+  // The side of the tab bar that the next page comes from.
+  const way = useRef(0)
   const [toast, notice] = useState(''),
     [wake, setWake] = useState('Requesting screen access…')
   const [land, rotate] = useState(matchMedia('(orientation:landscape)').matches)
@@ -176,11 +222,33 @@ function App() {
       notice('Permissions updated on your PC')
     }
   }, [info])
-  const [metric, setMetric] = useState<Metric>('cpu')
+  const [metric, setMetric] = useState<{ id: Metric }>({ id: 'cpu' })
+  // The limit that a temperature has reached.
+  const hot = useRef<Partial<Record<Metric, number>>>({})
   const working = useRef(false),
     lastActivity = useRef(Date.now()),
     previous = useRef<Profile>('Overview')
   const live = status === 'live'
+  // The PC came back after a while, or the page was just opened: the dock wakes up with it.
+  const [waking, rouse] = useState(false)
+  // Each reading is a beat that moves the satellites on, see motion.css.
+  // After an unlock, iOS can take the app on the screen for a hidden one. It then stops every
+  // movement at its first picture, so nothing may move.
+  const moving = s.motion && !calm.matches && !(live && document.hidden)
+  const beats = useRef({ count: 0, last: 0 })
+  if (moving && data && data.time !== beats.current.last)
+    beats.current = { count: beats.current.count + 1, last: data.time }
+  const lost = useRef(0)
+  useEffect(() => {
+    if (!live) return
+    if (Date.now() - lost.current > 10000) rouse(true)
+    const settled = setTimeout(() => rouse(false), 1700)
+    return () => {
+      clearTimeout(settled)
+      rouse(false)
+      lost.current = Date.now()
+    }
+  }, [live])
   const forecast = useForecast(info, s, live, now, update)
   const standing = (s.profile === 'Standby' || idle) && page === 'Dock'
   useSavedLook(s, update, live, standing, () => open((current) => current || 'Saved layouts'))
@@ -257,9 +325,15 @@ function App() {
     orient.addEventListener('change', move)
     window.addEventListener('pointerdown', touch)
     window.addEventListener('keydown', touch)
-    const timer = setInterval(() => tick(new Date()), 1000)
+    // On the full second, so that the digits turn when the second hand passes the top.
+    let timer = 0
+    const next = () => {
+      tick(new Date())
+      timer = window.setTimeout(next, 1000 - (Date.now() % 1000))
+    }
+    next()
     return () => {
-      clearInterval(timer)
+      clearTimeout(timer)
       orient.removeEventListener('change', move)
       window.removeEventListener('pointerdown', touch)
       window.removeEventListener('keydown', touch)
@@ -286,21 +360,6 @@ function App() {
       Date.now() - lastActivity.current > 60000 * s.idle
     )
       setIdle(true)
-    // Tick these off only where somebody can see them: not on a page in the background, before
-    // the dock is open, behind a question or together with another message.
-    if (away() || !info || confirmation || toast) return
-    if (s.end && s.end <= Date.now()) {
-      update({ end: 0, left: s.focus * 60 })
-      notice('Focus session complete')
-      return
-    }
-    const due = s.tasks.filter(
-      (t) => !t.notified && !t.done && t.due && new Date(t.due).getTime() <= Date.now(),
-    )
-    if (due.length) {
-      notice('Reminder · ' + due.map((t) => t.text).join(', '))
-      update({ tasks: s.tasks.map((t) => (due.includes(t) ? { ...t, notified: true } : t)) })
-    }
   }, [now])
   useEffect(() => {
     if (!s.awake) return
@@ -336,10 +395,15 @@ function App() {
     }
   }, [s.awake])
   function go(p: Page) {
+    way.current = Math.sign(tabs.indexOf(p) - tabs.indexOf(page))
     setPage(p)
     open(null)
     setIdle(false)
     document.querySelector('.content')?.scrollTo(0, 0)
+  }
+  function inspect(id: Metric) {
+    setMetric({ id })
+    go('Monitor')
   }
   function select(p: Profile) {
     if (s.profile !== 'Standby') previous.current = s.profile
@@ -370,9 +434,63 @@ function App() {
       setBusy(false)
     }
   }
+  // Both follow from what is saved, so they also wait for a phone that was locked.
+  const due = s.tasks
+    .filter((t) => !t.notified && !t.done && t.due && +new Date(t.due) <= +now)
+    .sort((a, b) => +new Date(a.due) - +new Date(b.due))
+  const card =
+    s.end && s.end <= +now ? (
+      <Due
+        key="focus"
+        now={now}
+        title="Focus session complete"
+        detail={s.focus + ' minutes'}
+        // The next session may have been started while the message was leaving.
+        close={() => update((s) => (s.end > Date.now() ? {} : { end: 0, left: s.focus * 60 }))}
+      />
+    ) : due.length ? (
+      <Due
+        key={due[0].id}
+        now={now}
+        title={due[0].text}
+        detail={
+          'Reminder · ' +
+          dueAt(due[0], now, s.hour24) +
+          (due.length > 1 ? ' · ' + (due.length - 1) + ' more' : '')
+        }
+        close={() =>
+          update((s) => ({
+            tasks: s.tasks.map((t) => (t.id === due[0].id ? { ...t, notified: true } : t)),
+          }))
+        }
+      />
+    ) : null
   const shell = (node: React.ReactNode) => (
-    <div className="halo" data-theme={theme} style={style}>
+    <div
+      className="halo"
+      data-theme={theme}
+      data-motion={moving ? 'on' : 'off'}
+      data-hazy={hazy || undefined}
+      data-live={live}
+      data-waking={waking || undefined}
+      style={
+        {
+          ...style,
+          '--tab': tabs.indexOf(page),
+          '--beats': beats.current.count,
+        } as CSSProperties
+      }
+    >
+      <div className="lid" />
+      <div className="sky" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+        <i />
+        <i />
+      </div>
       {node}
+      {(!info || standing) && card}
     </div>
   )
   if (!info)
@@ -386,6 +504,11 @@ function App() {
         <Pair refresh={refresh} offline={status === 'offline'} />
       ),
     )
+  // Around the limit a warning would come and go with every reading. Another limit counts at once.
+  for (const id of ['cpuTemp', 'gpuTemp'] as const) {
+    const near = (data?.[id] || 0) >= s.alert - (hot.current[id] === s.alert ? 3 : 0)
+    hot.current[id] = live && near ? s.alert : 0
+  }
   const value = {
     forecast,
     s,
@@ -407,13 +530,10 @@ function App() {
     layoutKey,
     select,
     land,
-    inspect: (key: Metric) => {
-      setMetric(key)
-      go('Monitor')
-    },
+    inspect,
+    hot: hot.current,
   }
   const Icon = pIcons[s.profile]
-  const over = live && Math.max(data?.cpuTemp || 0, data?.gpuTemp || 0) >= s.alert
   const popup =
     panel === 'Weather' ? (
       <WeatherPanel />
@@ -439,19 +559,29 @@ function App() {
     : status === 'connecting'
       ? 'Connecting'
       : 'Offline'
-  const temp = Math.max(data?.cpuTemp || 0, data?.gpuTemp || 0)
-  const alert = over ? (
-    <button
-      className="alert"
-      role="alert"
-      onClick={() => {
-        if (standing && s.profile === 'Standby') select(previous.current)
-        go('Monitor')
-      }}
-    >
-      <TriangleAlert />
-      {temp} °C · Check temperatures
-    </button>
+  const part = hottest(data, hot.current),
+    heat = fmt(data?.[part]) + ' °C'
+  const alert = hot.current[part] ? (
+    <>
+      <span className="unseen" role="alert">
+        The PC is hot.
+      </span>
+      <button
+        className={'alert' + (card ? ' short' : '')}
+        aria-label={heat + ' · Check temperatures'}
+        onClick={() => {
+          if (standing && s.profile === 'Standby') select(previous.current)
+          inspect(part)
+        }}
+      >
+        <i key={now.getMinutes()} />
+        <TriangleAlert />
+        <span>
+          {heat}
+          <span> · Check temperatures</span>
+        </span>
+      </button>
+    </>
   ) : null
   return shell(
     <DockContext.Provider value={value}>
@@ -479,6 +609,8 @@ function App() {
         >
           <header>
             <Logo />
+            {!panel && card}
+            {alert}
             <button className="host" onClick={() => open('Devices')}>
               <i className={live ? 'dot' : 'dot off'} />
               <span>{statusText}</span>
@@ -498,23 +630,20 @@ function App() {
               <ChevronDown />
             </button>
           </header>
-          <main className="content" key={page}>
-            {page === 'Dock' ? (
-              <Dock />
-            ) : (
-              <>
-                <h1>{page}</h1>
-                {page === 'Monitor' ? (
-                  <MonitorPage metric={metric} />
-                ) : page === 'Control' ? (
-                  <Control />
-                ) : page === 'Workspace' ? (
-                  <Workspace />
-                ) : (
-                  <Options wake={wake} />
-                )}
-              </>
-            )}
+          <main className="content" key={page} aria-label={nameOf(page)}>
+            <div className="page" style={{ '--way': way.current } as CSSProperties}>
+              {page === 'Dock' ? (
+                <Dock />
+              ) : page === 'Monitor' ? (
+                <MonitorPage metric={metric} waking={waking} />
+              ) : page === 'Control' ? (
+                <Control />
+              ) : page === 'Workspace' ? (
+                <Workspace />
+              ) : (
+                <Options wake={wake} />
+              )}
+            </div>
           </main>
           <nav aria-label="Main">
             {tabs.map((tab, i) => {
@@ -522,25 +651,25 @@ function App() {
               return (
                 <button
                   key={tab}
-                  aria-label={tab === 'Workspace' ? 'Tools · Workspace' : tab}
                   aria-current={page === tab ? 'page' : undefined}
                   onClick={() => go(tab)}
                 >
                   <I />
-                  {tab === 'Workspace' ? 'Tools' : tab}
+                  {nameOf(tab)}
                 </button>
               )
             })}
           </nav>
         </div>
       )}
-      {alert}
+      {standing && alert}
       {panel && popup && (
         <Dialog
           key={panel}
           title={panel === 'Network' ? 'Wi-Fi QR' : panel}
           close={() => open(null)}
         >
+          {card}
           {popup}
           {toast && <p role="status">{toast}</p>}
         </Dialog>

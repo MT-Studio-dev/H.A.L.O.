@@ -32,6 +32,7 @@ import {
 } from './model'
 import { Box, FocusTimer, Health, Media, useDock } from './ui'
 import { WeatherCard } from './weather'
+import { calm } from './motion'
 
 function Network() {
   const [ssid, network] = useState(''),
@@ -225,203 +226,206 @@ export function Workspace() {
         <Box title="Now playing">
           <Media />
         </Box>
-      </div>
-      <Box title="Tasks & reminders">
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!item.trim()) return
-            const task = { id: editing ?? Date.now(), text: item.trim(), due, done: false }
-            update({
-              tasks:
-                editing === null
-                  ? [...s.tasks, task]
-                  : s.tasks.map((t) =>
-                      t.id === editing
-                        ? { ...t, text: task.text, due, notified: t.due === due && t.notified }
-                        : t,
-                    ),
-            })
-            resetTask()
-          }}
-        >
-          <input
-            placeholder="Add a task"
-            aria-label="Task"
-            maxLength={120}
-            value={item}
-            onChange={(e) => text(e.target.value)}
-          />
-          <label>
-            Remind me while H.A.L.O. is open
-            <input type="datetime-local" value={due} onChange={(e) => date(e.target.value)} />
-          </label>
-          <button disabled={!item.trim()} type="submit">
-            <Plus />
-            {editing === null ? 'Add task' : 'Save task'}
-          </button>
-          {editing !== null && (
-            <button type="button" onClick={resetTask}>
-              Cancel edit
-            </button>
+        <Box title="Weather" order={2}>
+          <WeatherCard />
+        </Box>
+        <Box title="Smart devices" order={4}>
+          {data?.links?.homeError && <small>Check Home Assistant settings on the PC.</small>}
+          {data?.links?.mqttStatus && (
+            <div className="line">
+              <span>MQTT broker</span>
+              <b className={data.links.mqttStatus === 'Connected' ? 'ok' : 'warn'}>
+                {data.links.mqttStatus}
+              </b>
+            </div>
           )}
-        </form>
-        {day && <button onClick={showAll}>{day} · Show all</button>}
-        {s.tasks
-          .filter((t) => !day || t.due.startsWith(day))
-          .map((t) => (
-            <div key={t.id} className="row taskRow">
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={t.done}
-                  onChange={() =>
-                    update({ tasks: s.tasks.map((v) => (v === t ? { ...v, done: !v.done } : v)) })
-                  }
-                />
-                <span className={t.done ? 'done' : ''}>
-                  {t.text}
-                  <small>{reminder(t)}</small>
-                </span>
-              </label>
-              <button
-                aria-label={'Edit task ' + t.text}
-                onClick={() => {
-                  editTask(t.id)
-                  text(t.text)
-                  date(t.due)
-                }}
-              >
-                Edit
-              </button>
-              <button
-                className="icon"
-                aria-label="Remove task"
-                onClick={() => {
-                  if (editing === t.id) resetTask()
-                  update({ tasks: s.tasks.filter((v) => v !== t) })
-                }}
-              >
-                <Trash2 />
-              </button>
+          {Object.entries(data?.links?.home || {}).map(([n, v]) => (
+            <div key={n} className="line">
+              {n} · {v ?? 'Unavailable'}
+              {info.home.includes(n) && (
+                <button
+                  disabled={!can('integrations') || (v !== 'on' && v !== 'off')}
+                  onClick={() => ask('Toggle ' + n, () => run('home', n))}
+                >
+                  Toggle
+                </button>
+              )}
             </div>
           ))}
-      </Box>
-      <Box
-        title={month.toLocaleDateString('en', { month: 'long', year: 'numeric' })}
-        extra={
-          <div className="row">
-            <button
-              className="icon"
-              aria-label="Previous month"
-              onClick={() => setMonth(new Date(y, m - 1, 1))}
-            >
-              <ChevronLeft />
-            </button>
-            <button
-              className="icon"
-              aria-label="Next month"
-              onClick={() => setMonth(new Date(y, m + 1, 1))}
-            >
-              <ChevronRight />
-            </button>
-          </div>
-        }
-      >
-        <div className="calendar">
-          {'SMTWTFS'.split('').map((v, i) => (
-            <small key={i}>{v}</small>
+          {Object.entries(data?.links?.sensors || {}).map(([n, v]) => (
+            <div key={n} className="line">
+              <span>{n}</span>
+              <b className={v.state === 'Live' ? '' : 'warn'}>
+                {v.state === 'Live'
+                  ? v.value + (v.unit ? ' ' + v.unit : '') + ' · ' + v.age + 's ago'
+                  : v.state}
+              </b>
+            </div>
           ))}
-          {allDays.map((n) => (
+          {info.mqtt.map((n) => (
             <button
               key={n}
-              style={n === 1 ? { gridColumnStart: month.getDay() + 1 } : {}}
-              aria-pressed={day === key(n)}
-              className={
-                (s.tasks.some((t) => !t.done && t.due.startsWith(key(n))) ||
-                events.some((e) => onDate(e, key(n)))
-                  ? 'marked '
-                  : '') + (new Date(y, m, n).toDateString() === now.toDateString() ? 'today' : '')
-              }
-              onClick={() => {
-                setDay(key(n))
-                const suggested = suggestedReminder(key(n), now)
-                if (suggested || editing === null) date(suggested)
-              }}
+              disabled={!can('integrations') || data?.links?.mqttStatus !== 'Connected'}
+              onClick={() => ask(n, () => run('mqtt', n))}
             >
               {n}
             </button>
           ))}
-        </div>
-        {day && <button onClick={showAll}>{day} · Show upcoming</button>}
-        <Agenda day={day} />
-        {data?.links && data.links.agenda === undefined && (
-          <small>
-            To see upcoming events, choose an .ics file in Services → Calendar on Windows.
-          </small>
-        )}
-      </Box>
-      <Box title="Weather">
-        <WeatherCard />
-      </Box>
-      <Box title="Developer">
-        <Health />
-      </Box>
-      <Box title="Smart devices">
-        {data?.links?.homeError && <small>Check Home Assistant settings on the PC.</small>}
-        {data?.links?.mqttStatus && (
-          <div className="line">
-            <span>MQTT broker</span>
-            <b className={data.links.mqttStatus === 'Connected' ? 'ok' : 'warn'}>
-              {data.links.mqttStatus}
-            </b>
-          </div>
-        )}
-        {Object.entries(data?.links?.home || {}).map(([n, v]) => (
-          <div key={n} className="line">
-            {n} · {v ?? 'Unavailable'}
-            {info.home.includes(n) && (
-              <button
-                disabled={!can('integrations') || (v !== 'on' && v !== 'off')}
-                onClick={() => ask('Toggle ' + n, () => run('home', n))}
-              >
-                Toggle
+          {!info.device.grants.includes('integrations') && (
+            <p>Enable Connected services on the PC to see smart devices.</p>
+          )}
+          {info.device.grants.includes('integrations') &&
+            !data?.links?.mqttStatus &&
+            !data?.links?.homeError &&
+            !info.mqtt.length &&
+            !Object.keys(data?.links?.home || {}).length &&
+            !Object.keys(data?.links?.sensors || {}).length && (
+              <p>Connect an ESP32 over MQTT or add Home Assistant entities on the PC.</p>
+            )}
+        </Box>
+      </div>
+      <div className="stack">
+        <Box title="Tasks & reminders" order={1}>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!item.trim()) return
+              const task = { id: editing ?? Date.now(), text: item.trim(), due, done: false }
+              update({
+                tasks:
+                  editing === null
+                    ? [...s.tasks, task]
+                    : s.tasks.map((t) =>
+                        t.id === editing
+                          ? { ...t, text: task.text, due, notified: t.due === due && t.notified }
+                          : t,
+                      ),
+              })
+              resetTask()
+            }}
+          >
+            <input
+              placeholder="Add a task"
+              aria-label="Task"
+              maxLength={120}
+              value={item}
+              onChange={(e) => text(e.target.value)}
+            />
+            <label>
+              Remind me while H.A.L.O. is open
+              <input type="datetime-local" value={due} onChange={(e) => date(e.target.value)} />
+            </label>
+            <button disabled={!item.trim()} type="submit">
+              <Plus />
+              {editing === null ? 'Add task' : 'Save task'}
+            </button>
+            {editing !== null && (
+              <button type="button" onClick={resetTask}>
+                Cancel edit
               </button>
             )}
+          </form>
+          {day && <button onClick={showAll}>{day} · Show all</button>}
+          {s.tasks
+            .filter((t) => !day || t.due.startsWith(day))
+            .map((t) => (
+              <div key={t.id} className="row taskRow">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={t.done}
+                    onChange={() =>
+                      update({ tasks: s.tasks.map((v) => (v === t ? { ...v, done: !v.done } : v)) })
+                    }
+                  />
+                  <span className={t.done ? 'done' : ''}>
+                    {t.text}
+                    <small>{reminder(t)}</small>
+                  </span>
+                </label>
+                <button
+                  aria-label={'Edit task ' + t.text}
+                  onClick={() => {
+                    editTask(t.id)
+                    text(t.text)
+                    date(t.due)
+                  }}
+                >
+                  Edit
+                </button>
+                <button
+                  className="icon"
+                  aria-label="Remove task"
+                  onClick={() => {
+                    if (editing === t.id) resetTask()
+                    update({ tasks: s.tasks.filter((v) => v !== t) })
+                  }}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))}
+        </Box>
+        <Box
+          title={month.toLocaleDateString('en', { month: 'long', year: 'numeric' })}
+          order={1}
+          extra={
+            <div className="row">
+              <button
+                className="icon"
+                aria-label="Previous month"
+                onClick={() => setMonth(new Date(y, m - 1, 1))}
+              >
+                <ChevronLeft />
+              </button>
+              <button
+                className="icon"
+                aria-label="Next month"
+                onClick={() => setMonth(new Date(y, m + 1, 1))}
+              >
+                <ChevronRight />
+              </button>
+            </div>
+          }
+        >
+          <div className="calendar">
+            {'SMTWTFS'.split('').map((v, i) => (
+              <small key={i}>{v}</small>
+            ))}
+            {allDays.map((n) => (
+              <button
+                key={n}
+                style={n === 1 ? { gridColumnStart: month.getDay() + 1 } : {}}
+                aria-pressed={day === key(n)}
+                className={
+                  (s.tasks.some((t) => !t.done && t.due.startsWith(key(n))) ||
+                  events.some((e) => onDate(e, key(n)))
+                    ? 'marked '
+                    : '') + (new Date(y, m, n).toDateString() === now.toDateString() ? 'today' : '')
+                }
+                onClick={() => {
+                  setDay(key(n))
+                  const suggested = suggestedReminder(key(n), now)
+                  if (suggested || editing === null) date(suggested)
+                }}
+              >
+                {n}
+              </button>
+            ))}
           </div>
-        ))}
-        {Object.entries(data?.links?.sensors || {}).map(([n, v]) => (
-          <div key={n} className="line">
-            <span>{n}</span>
-            <b className={v.state === 'Live' ? '' : 'warn'}>
-              {v.state === 'Live'
-                ? v.value + (v.unit ? ' ' + v.unit : '') + ' · ' + v.age + 's ago'
-                : v.state}
-            </b>
-          </div>
-        ))}
-        {info.mqtt.map((n) => (
-          <button
-            key={n}
-            disabled={!can('integrations') || data?.links?.mqttStatus !== 'Connected'}
-            onClick={() => ask(n, () => run('mqtt', n))}
-          >
-            {n}
-          </button>
-        ))}
-        {!info.device.grants.includes('integrations') && (
-          <p>Enable Connected services on the PC to see smart devices.</p>
-        )}
-        {info.device.grants.includes('integrations') &&
-          !data?.links?.mqttStatus &&
-          !data?.links?.homeError &&
-          !info.mqtt.length &&
-          !Object.keys(data?.links?.home || {}).length &&
-          !Object.keys(data?.links?.sensors || {}).length && (
-            <p>Connect an ESP32 over MQTT or add Home Assistant entities on the PC.</p>
+          {day && <button onClick={showAll}>{day} · Show upcoming</button>}
+          <Agenda day={day} />
+          {data?.links && data.links.agenda === undefined && (
+            <small>
+              To see upcoming events, choose an .ics file in Services → Calendar on Windows.
+            </small>
           )}
-      </Box>
+        </Box>
+        <Box title="Developer" order={3}>
+          <Health />
+        </Box>
+      </div>
     </div>
   )
 }
@@ -727,7 +731,10 @@ export function Options({ wake }: { wake: string }) {
     }
     img.src = src
   }
-  const toggle = (k: 'hour24' | 'awake' | 'shift' | 'automatic' | 'showWeather', label: string) => (
+  const toggle = (
+    k: 'hour24' | 'awake' | 'shift' | 'motion' | 'automatic' | 'showWeather',
+    label: string,
+  ) => (
     <label className="check">
       <input type="checkbox" checked={s[k]} onChange={() => update({ [k]: !s[k] })} />
       {label}
@@ -735,129 +742,146 @@ export function Options({ wake }: { wake: string }) {
   )
   return (
     <div className="columns">
-      <Box title="Appearance">
-        {(Object.keys(themes) as Theme[]).map((t) => (
+      <div className="stack">
+        <Box title="Appearance">
+          {(Object.keys(themes) as Theme[]).map((t) => (
+            <button
+              className="option"
+              key={t}
+              onClick={() => update({ theme: t, accent: '', automatic: false })}
+            >
+              <i className="swatch" style={{ background: themes[t][0], color: themes[t][1] }} />
+              <span>
+                {t}
+                <small>{themes[t][2]}</small>
+              </span>
+              {s.theme === t && <Check />}
+            </button>
+          ))}
+          <label className="line">
+            Custom accent
+            <input
+              type="color"
+              value={s.accent || themes[s.theme][1]}
+              onChange={(e) => update({ accent: e.target.value })}
+            />
+          </label>
+          {s.accent && <button onClick={() => update({ accent: '' })}>Use theme accent</button>}
+          <label>
+            Wallpaper
+            <input type="file" accept="image/*" onChange={(e) => upload(e.target.files?.[0])} />
+          </label>
+          {s.wallpaper && (
+            <button onClick={() => update({ wallpaper: '' })}>Clear wallpaper</button>
+          )}
+        </Box>
+        <Box title="Connections" order={1}>
+          <button onClick={() => open('Devices')}>PCs & permissions</button>
+          <button onClick={() => open('Network')}>Share Wi-Fi by QR</button>
+          <p>Use the Windows agent to pair phones and configure optional services.</p>
+        </Box>
+      </div>
+      <div className="stack">
+        <Box title="Display">
+          {toggle('automatic', 'Schedule a night theme')}
+          {s.automatic && (
+            <>
+              <label>
+                Night theme
+                <select
+                  value={s.night}
+                  onChange={(e) => update({ night: e.target.value as Theme })}
+                >
+                  {Object.keys(themes).map((t) => (
+                    <option key={t}>{t}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="grid2">
+                <label>
+                  From
+                  <input
+                    type="time"
+                    value={s.from}
+                    onChange={(e) => update({ from: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Until
+                  <input
+                    type="time"
+                    value={s.to}
+                    onChange={(e) => update({ to: e.target.value })}
+                  />
+                </label>
+              </div>
+            </>
+          )}
+          {toggle('hour24', '24-hour clock')}
+          {toggle('awake', 'Keep screen awake')}
+          {s.awake && <small>{wake}</small>}
+          {toggle('shift', 'Shift standby clock slightly')}
+          {toggle('motion', 'Animations')}
+          {s.motion && calm.matches && (
+            <small>Reduce Motion is on in this phone’s settings, so nothing moves.</small>
+          )}
+          <label>
+            Enter standby after
+            <select value={s.idle} onChange={(e) => update({ idle: +e.target.value })}>
+              {[0, 1, 5, 10, 30].map((n) => (
+                <option key={n} value={n}>
+                  {n ? n + ' minutes' : 'Never'}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
-            className="option"
-            key={t}
-            onClick={() => update({ theme: t, accent: '', automatic: false })}
+            onClick={() => {
+              if (document.fullscreenElement) document.exitFullscreen()
+              else if (document.fullscreenEnabled)
+                document.documentElement
+                  .requestFullscreen()
+                  .catch(() => notice('Open from the Home Screen for full screen'))
+              else notice('Add H.A.L.O. to the Home Screen for full screen')
+            }}
           >
-            <i className="swatch" style={{ background: themes[t][0], color: themes[t][1] }} />
-            <span>
-              {t}
-              <small>{themes[t][2]}</small>
-            </span>
-            {s.theme === t && <Check />}
+            Toggle full screen
           </button>
-        ))}
-        <label className="line">
-          Custom accent
-          <input
-            type="color"
-            value={s.accent || themes[s.theme][1]}
-            onChange={(e) => update({ accent: e.target.value })}
-          />
-        </label>
-        {s.accent && <button onClick={() => update({ accent: '' })}>Use theme accent</button>}
-        <label>
-          Wallpaper
-          <input type="file" accept="image/*" onChange={(e) => upload(e.target.files?.[0])} />
-        </label>
-        {s.wallpaper && <button onClick={() => update({ wallpaper: '' })}>Clear wallpaper</button>}
-      </Box>
-      <Box title="Display">
-        {toggle('automatic', 'Schedule a night theme')}
-        {s.automatic && (
-          <>
-            <label>
-              Night theme
-              <select value={s.night} onChange={(e) => update({ night: e.target.value as Theme })}>
-                {Object.keys(themes).map((t) => (
-                  <option key={t}>{t}</option>
-                ))}
-              </select>
-            </label>
-            <div className="grid2">
-              <label>
-                From
-                <input
-                  type="time"
-                  value={s.from}
-                  onChange={(e) => update({ from: e.target.value })}
-                />
-              </label>
-              <label>
-                Until
-                <input type="time" value={s.to} onChange={(e) => update({ to: e.target.value })} />
-              </label>
-            </div>
-          </>
-        )}
-        {toggle('hour24', '24-hour clock')}
-        {toggle('awake', 'Keep screen awake')}
-        {s.awake && <small>{wake}</small>}
-        {toggle('shift', 'Shift standby clock slightly')}
-        <label>
-          Enter standby after
-          <select value={s.idle} onChange={(e) => update({ idle: +e.target.value })}>
-            {[0, 1, 5, 10, 30].map((n) => (
-              <option key={n} value={n}>
-                {n ? n + ' minutes' : 'Never'}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          onClick={() => {
-            if (document.fullscreenElement) document.exitFullscreen()
-            else if (document.fullscreenEnabled)
-              document.documentElement
-                .requestFullscreen()
-                .catch(() => notice('Open from the Home Screen for full screen'))
-            else notice('Add H.A.L.O. to the Home Screen for full screen')
-          }}
-        >
-          Toggle full screen
-        </button>
-      </Box>
-      <Box title="Dashboard">
-        <WeatherCard />
-        {toggle('showWeather', 'Weather on dock and standby')}
-        <button onClick={() => open('Profiles')}>{s.profile} profile</button>
-        {['Overview', 'Gaming'].includes(s.profile) ? (
-          <button onClick={() => open('Layout')}>
-            Edit {land ? 'landscape' : 'portrait'} widgets
-          </button>
-        ) : (
-          <small>Choose Overview or Gaming to edit performance widgets.</small>
-        )}
-        <button onClick={() => open('Saved layouts')}>Copy from another display</button>
-        <label>
-          Display updates
-          <select value={s.refresh} onChange={(e) => update({ refresh: +e.target.value })}>
-            {[2, 4, 6, 10].map((n) => (
-              <option key={n} value={n}>
-                {n} seconds
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          CPU and GPU alert · {s.alert} °C
-          <input
-            type="range"
-            min="50"
-            max="105"
-            value={s.alert}
-            onChange={(e) => update({ alert: +e.target.value })}
-          />
-        </label>
-      </Box>
-      <Box title="Connections">
-        <button onClick={() => open('Devices')}>PCs & permissions</button>
-        <button onClick={() => open('Network')}>Share Wi-Fi by QR</button>
-        <p>Use the Windows agent to pair phones and configure optional services.</p>
-      </Box>
+        </Box>
+        <Box title="Dashboard">
+          <WeatherCard />
+          {toggle('showWeather', 'Weather on dock and standby')}
+          <button onClick={() => open('Profiles')}>{s.profile} profile</button>
+          {['Overview', 'Gaming'].includes(s.profile) ? (
+            <button onClick={() => open('Layout')}>
+              Edit {land ? 'landscape' : 'portrait'} widgets
+            </button>
+          ) : (
+            <small>Choose Overview or Gaming to edit performance widgets.</small>
+          )}
+          <button onClick={() => open('Saved layouts')}>Copy from another display</button>
+          <label>
+            Display updates
+            <select value={s.refresh} onChange={(e) => update({ refresh: +e.target.value })}>
+              {[2, 4, 6, 10].map((n) => (
+                <option key={n} value={n}>
+                  {n} seconds
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            CPU and GPU alert · {s.alert} °C
+            <input
+              type="range"
+              min="50"
+              max="105"
+              value={s.alert}
+              onChange={(e) => update({ alert: +e.target.value })}
+            />
+          </label>
+        </Box>
+      </div>
     </div>
   )
 }

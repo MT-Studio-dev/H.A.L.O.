@@ -51,6 +51,7 @@ const parts = {
   awake: flag,
   idle: anyOf([0, 1, 5, 10, 30]),
   shift: flag,
+  motion: flag,
   refresh: anyOf([2, 4, 6, 10]),
   alert: (v: any) => Number.isInteger(v) && v >= 50 && v <= 105,
   showWeather: flag,
