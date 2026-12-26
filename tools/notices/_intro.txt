@@ -1,0 +1,70 @@
+H.A.L.O. {halo} is free software under the MIT License, see LICENSE.txt. That license
+covers only the code written for H.A.L.O. The program also contains the software listed
+below. Every part keeps its own license. The full texts follow after the list.
+
+
+LIBRARIES UNDER THE GNU LESSER GENERAL PUBLIC LICENSE (LGPL)
+
+H.A.L.O. uses these four libraries without changes. The libraries and their use are
+covered by the GNU Lesser General Public License, version 3.
+
+  pystray {pystray}
+      Copyright (C) 2016-2022 Moses Palmér
+      Source code: https://github.com/moses-palmer/pystray/tree/v{pystray}
+
+  recurring-ical-events {recurring_ical_events}
+      By Nicco Kunzmann and contributors
+      Source code: https://pypi.org/project/recurring-ical-events/{recurring_ical_events}/#files
+
+  x-wr-timezone {x_wr_timezone}
+      By Nicco Kunzmann and contributors
+      Source code: https://pypi.org/project/x-wr-timezone/{x_wr_timezone}/#files
+
+  zeroconf {zeroconf}
+      Copyright 2003 Paul Scott-Murphy, 2014 William McBrine, 2014-2021 Jakub Stasiak,
+      2020-2026 J. Nick Koston and other contributors
+      Offered under version 2.1 or any later version, and used here under version 3
+      Source code: https://pypi.org/project/zeroconf/{zeroconf}/#files
+
+The full texts of the LGPL version 3 and of the GNU General Public License version 3,
+which it builds on, are in this file under "pystray {pystray}".
+
+You may change these libraries, build H.A.L.O. with your changed version, and examine
+the program to find errors in such changes. Nothing in the license of H.A.L.O. forbids
+that. The complete source code of H.A.L.O. {halo}, the exact version of every library and
+the build script are free of charge at
+
+  https://github.com/MT-Studio-dev/H.A.L.O./tree/v{halo}
+
+Install your version of the library in the build environment in place of the original,
+then run tools/package.ps1. If its version number is different, change it in
+requirements.txt too. The file docs/DEVELOPMENT.md there explains the build.
+
+
+SOFTWARE UNDER THE MOZILLA PUBLIC LICENSE 2.0 (MPL)
+
+certifi {certifi} with its list of certificate authorities (cacert.pem) is included
+without changes. Its source code is covered by the Mozilla Public License 2.0, which you
+can read at https://www.mozilla.org/MPL/2.0/. The source code is free of charge at
+https://pypi.org/project/certifi/{certifi}/#files.
+
+
+CREDITS
+
+This software is based in part on the work of the Independent JPEG Group. It is also
+based in part on the work of the FreeType Team (https://freetype.org). FreeType is used
+under the FreeType License, and paho-mqtt under the Eclipse Distribution License 1.0.
+Python and cryptography contain OpenSSL under the Apache License 2.0. Python also brings
+two runtime files by Microsoft, vcruntime140.dll and vcruntime140_1.dll. Their conditions
+are in the license of Python under "Additional Conditions for this Windows binary build".
+The installer was made with Inno Setup (https://jrsoftware.org).
+
+
+NAMES
+
+H.A.L.O. is an independent project. It is not affiliated with, sponsored or approved by
+any company named in the program or its documentation, and it is not related to the Halo
+games by Microsoft. iPhone and Safari are trademarks of Apple Inc. Android and Chrome are
+trademarks of Google LLC. Windows and Halo are trademarks of the Microsoft group of
+companies. QR Code is a registered trademark of DENSO WAVE INCORPORATED. All other names
+belong to their owners.

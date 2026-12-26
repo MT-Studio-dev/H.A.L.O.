@@ -8,6 +8,9 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 
+# Where LibreHardwareMonitor answers after Options > Remote Web Server > Run.
+LIBRE = "http://127.0.0.1:8085/data.json"
+
 
 def numeric(raw, limit):
     if isinstance(raw, bool) or raw is None:
@@ -87,7 +90,7 @@ def frame_rate(path):
 
 def collect_sensor(out, category, label, raw):
     category, name = category.lower(), label.lower()
-    match = re.fullmatch(r"\s*(-?\d+(?:[.,]\d+)?)\s*([a-zA-Z°%/ ]*)\s*", str(raw))
+    match = re.fullmatch(r"\s*(-?\d+(?:[.,]\d+)?)\s*([a-zA-Z°%/ ]*)\s*", str(raw)[:40])
     if not match:
         return
     number = numeric(match[1], 100000)
@@ -114,7 +117,7 @@ def collect_sensor(out, category, label, raw):
         out.setdefault("fans", []).append({"name": label[:60], "rpm": number})
     elif (
         "load" in category
-        and ("gpu core" in name or "gpu d3d 3d" in name)
+        and ("gpu core" in name or "d3d 3d" in name)
         and number <= 100
     ):
         out["gpu"] = number

@@ -1,5 +1,9 @@
+import asyncio
+import ctypes
 import json
+import os
 import ssl
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -179,9 +183,19 @@ def test_live_revoke(dock):
         assert client.get(API + "/files").status_code == 403
         store.revoke(store.devices()[0]["id"])
         with pytest.raises(WebSocketDisconnect):
-            stream.receive_json()
+            for _ in range(3):  # A reading from before may still arrive.
+                stream.receive_json()
     assert client.get(API + "/status").status_code == 401
     assert not fake.called
+
+
+def reading(stream, grants):
+    """The next reading with these permissions. One from before may still arrive."""
+    for _ in range(3):
+        packet = stream.receive_json()
+        if packet["grants"] == grants:
+            return packet
+    pytest.fail(f"No reading with {grants}")
 
 
 def test_edit_grants_updates_live_pairing_without_changing_cookie(dock):
@@ -203,8 +217,7 @@ def test_edit_grants_updates_live_pairing_without_changing_cookie(dock):
         )
         assert client.post(API + "/prepare/restart", json={}).status_code == 403
         assert client.get(API + "/files").status_code == 403
-        packet = stream.receive_json()
-        assert packet["grants"] == ["integrations"] and "links" in packet
+        assert "links" in reading(stream, ["integrations"])
         current = client.get(API + "/status").json()
         assert not current["apps"] and current["device"]["grants"] == ["integrations"]
         row = next(d for d in store.devices() if d["id"] == before["id"])
@@ -215,7 +228,7 @@ def test_edit_grants_updates_live_pairing_without_changing_cookie(dock):
             == 409
         )
         assert not fake.called
-        assert "links" not in stream.receive_json()
+        assert "links" not in reading(stream, ["power", "share"])
     after = client.get(API + "/status").json()["device"]
     assert client.cookies["__Host-halo"] == cookie
     assert (before["id"], before["expires"]) == (after["id"], after["expires"])
@@ -250,6 +263,52 @@ def test_actions(dock):
     client.app.state.live.stamp = 0
     assert client.post(API + "/actions/lock", json={}).status_code == 503
     assert fake.call_count == 2
+
+
+def test_a_started_program_leaves_our_files_alone(tmp_path, monkeypatch):
+    kernel, own, normal = ctypes.windll.kernel32, str(tmp_path), dict(os.environ)
+
+    def folder():
+        text = ctypes.create_unicode_buffer(300)
+        kernel.GetDllDirectoryW(300, text)
+        return text.value
+
+    started = []
+    monkeypatch.setattr(
+        windows.subprocess,
+        "Popen",
+        lambda _words, env, **_: started.append((folder(), env)),
+    )
+    # What PyInstaller changes when HALO.exe starts.
+    monkeypatch.setattr(sys, "_MEIPASS", own, raising=False)
+    monkeypatch.setenv("TCL_LIBRARY", own + r"\_tcl_data")
+    monkeypatch.setenv("PATH", own + r"\pywin32_system32", prepend=os.pathsep)
+    kernel.SetDllDirectoryW(own)
+    try:
+        windows.command("launch", "Editor", {"Editor": tmp_path / "editor.exe"})
+        assert started == [("", normal)] and folder() == own
+    finally:
+        kernel.SetDllDirectoryW(None)
+
+
+def test_windows_is_asked_once_for_the_media_manager(monkeypatch):
+    asked = []
+
+    async def request():
+        asked.append(Mock())
+        return asked[-1]
+
+    def session():
+        return asyncio.run(windows.media_session())
+
+    monkeypatch.setattr(windows, "Media", Mock(request_async=request))
+    monkeypatch.setattr(windows, "media_manager", None)
+    session(), session()
+    assert len(asked) == 1
+    asked[0].get_current_session.side_effect = OSError
+    with pytest.raises(OSError):
+        session()
+    assert session() is asked[1].get_current_session()
 
 
 def test_files(dock):
@@ -349,10 +408,11 @@ def test_a_look_outlives_its_pairing_and_hides_apps_from_monitors(dock):
     (own,) = client.get(API + "/layouts").json()
     assert own["own"] and own["name"] == "Test" and own["look"] == look
     assert abs(own["saved"] - time.time() * 1000) < 5000
-    # A phone may still show the page of an older version, which knows no animations.
+    # A phone may still show the page of an older version, which knows no animations. Copying its
+    # layout must not switch them on or off elsewhere.
     older = {k: v for k, v in look.items() if k != "motion"}
     assert client.post(API + "/layout", json=older).status_code == 200
-    assert client.get(API + "/layouts").json()[0]["look"] == {**look, "motion": True}
+    assert client.get(API + "/layouts").json()[0]["look"] == older
     assert save() == 200
     (own,) = client.get(API + "/layouts").json()
     # Nothing that could break the list for the other displays gets into it.
@@ -517,6 +577,32 @@ def test_connected_devices_never_expose_config_and_stop_on_revocation(dock):
     assert "links" not in client.get(API + "/metrics").json()
     assert client.post(API + "/actions/mqtt", json={"value": "Lamp"}).status_code == 403
     assert not fake.called
+
+
+def test_a_phone_learns_whether_this_pc_knows_a_frame_rate(dock):
+    store, client, _ = dock
+    pair(store, client)
+
+    def known():
+        return client.get(API + "/status").json()["fps"]
+
+    client.app.state.live.frameview.available = False
+    assert known() is False
+    store.cfg["fps_file"] = "hidden.csv"
+    assert known() is True
+    store.cfg["fps_file"] = ""
+    client.app.state.live.frameview.available = True
+    assert known() is True
+
+
+@pytest.mark.parametrize("text", ["", '{"name": "Desk",', "[]", "null", "\0" * 40])
+def test_damaged_settings_name_their_file_and_stay_untouched(tmp_path, text):
+    file = tmp_path / "config.json"
+    file.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError) as problem:
+        Store(tmp_path)
+    assert str(file) in str(problem.value) and "damaged" in str(problem.value)
+    assert file.read_text(encoding="utf-8") == text
 
 
 @pytest.mark.parametrize("config", [{}, {"name": None, "apps": None, "wake": None}])

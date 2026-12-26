@@ -1,5 +1,6 @@
 """Windows tray and pairing window. No control endpoints for host administration."""
 
+import contextlib
 import ctypes
 import json
 import logging
@@ -9,20 +10,24 @@ import sqlite3
 import threading
 import time
 import tkinter as tk
-import webbrowser
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 import psutil
 import pystray
+import pywintypes
 import qrcode
+import win32api
+import win32con
 from PIL import Image, ImageTk
 
+from . import VERSION
 from .asus_fans import AsusFans
 from .device_editor import DeviceForm
-from .discovery import current_address, network_keys
-from .firewall import MDNS, TCP, UDP, FirewallCheck, fix_command
+from .discovery import current_address, home_adapter, network_keys
+from .firewall import MDNS, TCP, UDP, FirewallCheck, allow, fix_command
+from .frameview import HELPER
 from .host import (
     LOCAL,
     PORT,
@@ -46,12 +51,15 @@ from .phone_setup import (
     serve_origin,
 )
 from .store import DATA, ROOT, SESSION_SECONDS, WATCH, Store
+from .windows import outside
 from .workspace import workspace_settings
 
 BG, PANEL, FG, MUTED, MINT = "#08151c", "#142a33", "#f3fafa", "#abc5ce", "#5af0ce"
 WARN = "#ffce73"
 LID = "/name Microsoft.PowerOptions /page pageGlobalSettings"
 NOTE_CLICKED = 0x405  # NIN_BALLOONUSERCLICK
+MAY_END, ENDS = 0x11, 0x16  # WM_QUERYENDSESSION and WM_ENDSESSION
+TITLE = f"H.A.L.O. {VERSION}   ·   MT Studio"
 log = logging.getLogger(__name__)
 diary = logging.getLogger("agent.connection")
 ACCESS = {
@@ -62,8 +70,56 @@ ACCESS = {
 }
 
 
+def work_area(window):
+    """The screen of this window without the taskbar: left, top, right and bottom."""
+    screen = win32api.MonitorFromWindow(
+        window.winfo_id(), win32con.MONITOR_DEFAULTTONEAREST
+    )
+    return win32api.GetMonitorInfo(screen)["Work"]
+
+
+def fit_text(root):
+    """Make the text smaller where a window would reach below the taskbar.
+
+    Measured with its longest hint, the main window needs 185 pixels and 445 for each unit of
+    scale. The title bar needs 30 more. The dialogs fit on a 4K laptop up to 3.8.
+    """
+    _, top, _, bottom = work_area(root)
+    scale = float(root.tk.call("tk", "scaling"))
+    fits = min((bottom - top - 30 * scale - 185) / 445, 3.8)
+    root.tk.call("tk", "scaling", min(scale, fits))
+    # Tk gives each row of a list 20 pixels, which cuts the letters from 150 % on.
+    line = font.nametofont("TkDefaultFont", root).metrics("linespace")
+    ttk.Style(root).configure("Treeview", rowheight=line + 5)
+
+
+def open_in_windows(target, **how):
+    """Open a folder, a page or a part of Windows."""
+    with outside():
+        os.startfile(target, **how)
+
+
+def stay_on_screen(event):
+    """Windows places a new window without looking at its height, and hints make it grow."""
+    window = event.widget
+    if getattr(window, "known_height", 0) == event.height:
+        return  # It was only moved, and that is up to the user.
+    window.known_height = event.height
+    _, top, _, bottom = work_area(window)
+    hidden = window.winfo_rooty() + event.height + 12 - bottom
+    if hidden > 0:
+        window.geometry(f"+{window.winfo_x()}+{max(top, window.winfo_y() - hidden)}")
+
+
 class Tray(pystray.Icon):
     """A click on a notification opens the window, like one on the icon."""
+
+    def __init__(self, *args, leave=lambda: None, **kwargs):
+        super().__init__(*args, **kwargs)
+        # pystray answers 0 to everything it does not know. Here that means no, and Windows
+        # then stops the shutdown and names H.A.L.O. as the reason.
+        self._message_handlers[MAY_END] = lambda *_: 1
+        self._message_handlers[ENDS] = lambda sure, _: sure and leave()
 
     def _on_notify(self, wparam, lparam):
         if lparam == NOTE_CLICKED:
@@ -97,7 +153,7 @@ class ServiceEditor(tk.Toplevel):
 
         def resize(_event=None):
             width, height = tabs.winfo_reqwidth(), tabs.winfo_reqheight()
-            limit = max(280, self.winfo_screenheight() - 240)
+            limit = max(280, self.winfo_screenheight() - 300)
             canvas.configure(
                 width=width,
                 height=min(height, limit),
@@ -535,15 +591,15 @@ class PermissionEditor(tk.Toplevel):
 
 FIREWALL = {
     "missing": "Windows Firewall does not yet let this copy of HALO.exe receive everything a phone needs.",
-    "blocked": "Windows Firewall is blocking this copy of HALO.exe, so phones cannot reach it.",
+    "blocked": "Windows Firewall is blocking this copy of HALO.exe, so phones cannot reach it. If Windows is asking about it right now, choose Allow there.",
     "shields": "Windows is set to block all incoming connections, so phones cannot reach this PC.",
 }
 
 
 class FirewallHelp(tk.Toplevel):
-    """Explain the exact access needed. Every change stays with the user."""
+    """Explain the exact access needed. Nothing changes unless the user confirms it."""
 
-    def __init__(self, parent, state, public):
+    def __init__(self, parent, state):
         super().__init__(parent)
         self.title("H.A.L.O.  ·  Windows Firewall")
         self.transient(parent)
@@ -581,40 +637,43 @@ class FirewallHelp(tk.Toplevel):
 
         label("Let your phone reach this PC", 14, MINT)
         label(FIREWALL[state], color=WARN)
-        steps = []
-        if public:
-            steps.append(
-                (
-                    "Windows treats this network as Public. If it is your own home network, open its properties and choose Private. Stop here on any other network.",
-                    "Open network settings",
-                    lambda: os.startfile("ms-settings:network-status"),
-                )
-            )
+        self.buttons = []
         if state == "shields":
-            steps.append(
-                (
-                    "Open this network under Firewall & network protection and clear Blocks all incoming connections.",
+            label(
+                "Open this network under Firewall & network protection and clear Blocks all incoming connections."
+            )
+            self.buttons.append(
+                button(
                     "Open Windows Security",
-                    lambda: os.startfile("windowsdefender://network"),
+                    lambda: open_in_windows("windowsdefender://network"),
                 )
             )
         else:
-            steps.append(
-                (
-                    "Copy the command, open PowerShell as administrator, paste it and press Enter. It allows only this copy of HALO.exe, only on Private networks and only from your local network. It replaces any older rule for this copy.",
-                    "Copy command",
-                    self.copy,
-                )
+            label(
+                "Press Allow phones and answer Yes when Windows asks about PowerShell. That adds one rule: only this copy of HALO.exe may receive data, and only from devices in your own local network. It replaces older rules for this copy."
             )
-        self.buttons = []
-        for number, (text, action, fn) in enumerate(steps, 1):
-            label(f"{number}   {text}")
-            self.buttons.append(button(action, fn))
+            self.buttons.append(button("Allow phones", self.allow))
+            label(
+                "You can also read the command and run it yourself in PowerShell as administrator.",
+                color=MUTED,
+            )
+            self.buttons.append(button("Copy command", self.copy))
         self.note = label(
-            "H.A.L.O. never changes firewall settings itself. This warning clears within a few seconds of the fix. If you move HALO.exe to another folder, allow it again.",
+            "This needs administrator rights, once. The warning clears within a few seconds of the fix. If you move HALO.exe to another folder, allow it again.",
             9,
             MUTED,
         )
+
+    def allow(self):
+        try:
+            allow()
+            text, color = (
+                "Windows adds the rule now. This can take half a minute.",
+                MINT,
+            )
+        except (OSError, pywintypes.error):
+            text, color = "Windows did not allow it. Nothing was changed.", WARN
+        self.note.configure(text=text, fg=color)
 
     def copy(self):
         self.clipboard_clear()
@@ -691,7 +750,7 @@ class PhoneSetup(tk.Toplevel):
         )
         label(
             trust,
-            "Android   Search Settings for CA certificate, choose Install anyway and pick the downloaded file, not as a Wi-Fi certificate. Then compare it under Trusted credentials → User.",
+            "Android   Search Settings for CA certificate, choose Install anyway and pick the downloaded file, not as a Wi-Fi certificate. Then compare it under Trusted credentials → User, on Samsung phones View security certificates → User.",
         )
         label(
             trust,
@@ -868,10 +927,11 @@ class Panel:
         self.port_busy = False
         self.url = ""
         self.sensor_panel = self.pc_window = None
-        root.title("H.A.L.O.   ·   MT Studio")
+        self.ended = threading.Event()
+        root.title(TITLE)
         root.configure(bg=BG, padx=22, pady=16)
         root.resizable(False, False)
-        root.iconbitmap(str(ROOT / "dist" / "halo.ico"))
+        root.iconbitmap(default=str(ROOT / "dist" / "halo.ico"))
 
         def label(txt, size=10, fg=FG, where=root):
             return tk.Label(
@@ -896,7 +956,7 @@ class Panel:
 
         heading = tk.Frame(root, bg=BG)
         heading.pack(fill="x")
-        label("H.A.L.O.   /   Windows agent", 16, MINT, heading).pack(side="left")
+        label("H.A.L.O.  /  Windows agent", 16, MINT, heading).pack(side="left")
         button(heading, "Services", lambda: ServiceEditor(self)).pack(
             side="right", padx=(8, 0)
         )
@@ -907,10 +967,15 @@ class Panel:
         self.network = ttk.Combobox(
             line, state="readonly", values=[*self.networks, TAILSCALE], width=40
         )
-        self.network.set(TAILSCALE if self.serve else self.target)
+        # Until the first phone, suggest the way to the router. Nothing opens before Connect.
+        first = not (self.serve or (self.store.folder / "tls").exists())
+        hint = home_adapter(self.networks) if first and self.target == LOCAL else None
+        self.network.set(TAILSCALE if self.serve else hint or self.target)
         self.network.pack(side="left", expand=True, fill="x", ipady=4)
         button(line, "Connect", self.connect, True).pack(side="right", padx=(8, 0))
-        self.remember = tk.BooleanVar(value=saved_label != LOCAL or bool(self.serve))
+        self.remember = tk.BooleanVar(
+            value=first or saved_label != LOCAL or bool(self.serve)
+        )
         self.stay = tk.BooleanVar(value=self.store.cfg.get("stay_awake") is True)
         boxes = tk.Frame(root, bg=BG)
         boxes.pack(fill="x")
@@ -990,7 +1055,7 @@ class Panel:
         self.openbtn.pack(side="left")
         self.exportbtn = button(row, "Export certificate", self.export)
         self.exportbtn.pack(side="left", padx=8)
-        button(row, "Data folder", lambda: os.startfile(DATA)).pack(side="left")
+        button(row, "Data folder", lambda: open_in_windows(DATA)).pack(side="left")
         devices_line = tk.Frame(root, bg=BG)
         devices_line.pack(fill="x", pady=(8, 4))
         label("Paired devices", 10, MUTED, devices_line).pack(side="left")
@@ -1019,7 +1084,7 @@ class Panel:
         button(foot, "Revoke selected", self.revoke).pack(side="left")
         button(foot, "Hide to tray", root.withdraw).pack(side="left", padx=8)
         button(foot, "Stop & quit", self.quit).pack(side="right")
-        root.protocol("WM_DELETE_WINDOW", root.withdraw)
+        root.protocol("WM_DELETE_WINDOW", self.hide)
         self.tray = Tray(
             "HALO",
             Image.open(ROOT / "dist" / "icon-192.png"),
@@ -1030,6 +1095,7 @@ class Panel:
                 ),
                 pystray.MenuItem("Stop & quit", lambda: root.after(0, self.quit)),
             ),
+            leave=self.end_session,
         )
         self.tray.run_detached()
         self.find_address()
@@ -1112,10 +1178,12 @@ class Panel:
         if self.asus.supported:
             fan_button.pack(anchor="w", pady=(0, 8))
         caption("Live game FPS", MINT, 12)
+        frames = HELPER.is_file()
         auto = "Follow foreground app"
         targets = {}
         picker = ttk.Combobox(panel, state="readonly", width=44)
-        picker.pack(fill="x", pady=(0, 8))
+        if frames:
+            picker.pack(fill="x", pady=(0, 8))
 
         def choose_target(_event):
             if self.server and self.server.started:
@@ -1151,9 +1219,12 @@ class Panel:
             selectcolor=PANEL,
             font=("Segoe UI", 10),
         )
-        toggle_button.pack(anchor="w", pady=(0, 6))
+        if frames:
+            toggle_button.pack(anchor="w", pady=(0, 6))
         caption(
-            "Launch a game, then select its running process to keep tracking it in the background. A live PresentMon CSV or FPS JSON file takes priority.",
+            "Launch a game, then select its running process to keep tracking it in the background. A live PresentMon CSV or FPS JSON file takes priority."
+            if frames
+            else "Windows does not tell the frame rate of a game. Choose a PresentMon CSV or a JSON file that another program keeps writing.",
             MUTED,
         )
         selection = caption("")
@@ -1258,16 +1329,23 @@ class Panel:
             )
             picker.set(selected)
             notes = [
-                f"FrameView   ·   {status}",
+                f"FrameView   ·   {status}" if frames else "",
                 "CPU   ·   "
-                + (values.get("cpuTempSource") or "No package temperature"),
+                + (
+                    values.get("cpuTempSource")
+                    or (live.links.hint if live else "")
+                    or "Windows has no temperature for it. The free LibreHardwareMonitor does."
+                ),
                 "Fans   ·   "
                 + (
                     values.get("fanSource")
                     or "No RPM reported. Check LibreHardwareMonitor or the PC’s fan sensors."
                 ),
                 "FPS   ·   "
-                + (values.get("fpsSource") or "Waiting for frames")
+                + (
+                    values.get("fpsSource")
+                    or ("Waiting for frames" if frames else "No file yet")
+                )
                 + ("   ·   " + values["fpsApp"] if values.get("fpsApp") else ""),
             ]
             if self.asus.status:
@@ -1277,7 +1355,7 @@ class Panel:
                 if self.asus.memory is not None
                 else "Read ASUS fans…"
             )
-            source.configure(text="\n".join(notes))
+            source.configure(text="\n".join(filter(None, notes)))
             file = os.path.basename(self.store.cfg.get("fps_file") or "")
             state = (live.links.fps_status if live else "") or "Waiting"
             selection.configure(
@@ -1289,7 +1367,7 @@ class Panel:
 
     def open_or_setup(self):
         if not self.ca:
-            webbrowser.open(self.url)
+            open_in_windows(self.url)
         elif self.server and self.server.started:
             if self.setup_window and self.setup_window.winfo_exists():
                 self.setup_window.lift()
@@ -1300,6 +1378,19 @@ class Panel:
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
+
+    def hide(self):
+        """Phones stay connected without the window. Say so the first time."""
+        self.root.withdraw()
+        if self.store.cfg.get("knows_tray"):
+            return
+        self.tray.notify(
+            "Phones can still connect. Click the ring next to the clock, or behind the ^ arrow there, "
+            "to open it again. Right-click it for Stop & quit.",
+            "H.A.L.O. keeps running",
+        )
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            self.store.update_settings({"knows_tray": True})
 
     def cancel_code(self):
         with self.store.lock:
@@ -1318,7 +1409,7 @@ class Panel:
         if self.ca:
             dest = self.store.folder / self.ca.name
             shutil.copyfile(self.ca, dest)
-            os.startfile(self.store.folder)
+            open_in_windows(self.store.folder)
             messagebox.showinfo(
                 "Phone certificate",
                 f"Transfer only {dest.name} to your phone via a trusted channel. "
@@ -1327,6 +1418,12 @@ class Panel:
             )
 
     def tick(self):
+        wish = self.instance.requested() if self.instance else ""
+        if wish == "quit":
+            self.quit()
+            return
+        if wish:
+            self.show()
         # One failed update must not stop the codes, network checks or ASUS heartbeat.
         try:
             self.update_view()
@@ -1392,9 +1489,7 @@ class Panel:
         if self.firewall_help and self.firewall_help.winfo_exists():
             self.firewall_help.lift()
         elif self.firewall.state in FIREWALL:
-            self.firewall_help = FirewallHelp(
-                self.root, self.firewall.state, self.firewall.public
-            )
+            self.firewall_help = FirewallHelp(self.root, self.firewall.state)
 
     def check_phone_access(self):
         if self.ca:
@@ -1437,8 +1532,6 @@ class Panel:
             self.tray.remove_notification()
 
     def update_view(self):
-        if self.instance and self.instance.requested():
-            self.show()
         before, self.asleep = self.asleep, slept()
         seen, self.last_view = self.last_view, time.monotonic()
         # Modern Standby freezes this app, but Windows may not count it as sleep. A shorter
@@ -1516,7 +1609,7 @@ class Panel:
                 self.pairbtn.configure(state="normal")
                 self.qr.configure(image=self.image, text="", width=0, height=0)
                 self.check_phone_access()
-            heading = "H.A.L.O.   ·   MT Studio"
+            heading = TITLE
             if screen and time.monotonic() - seen < 75:
                 orientation = (
                     "Landscape" if screen.width > screen.height else "Portrait"
@@ -1551,7 +1644,7 @@ class Panel:
                 parent=self.root,
             )
         ):
-            os.startfile("control.exe", arguments=LID)
+            open_in_windows("control.exe", arguments=LID)
 
     def keep_awake(self):
         """Hold off sleep for the phones. Allow for a short gap in the Wi-Fi."""
@@ -1581,7 +1674,19 @@ class Panel:
         if self.port_busy:
             self.status.configure(text=f"Port {PORT} is in use. Waiting to reconnect…")
             owner = port_owner(self.ip)
-            if owner and os.path.basename(owner).lower().startswith("halo"):
+            halo = owner and os.path.basename(owner).lower().startswith("halo")
+            home = os.path.normcase(os.path.expanduser("~"))
+            place = os.path.normcase(owner or "")
+            if (
+                halo
+                and place.startswith(os.path.dirname(home) + os.sep)
+                and not place.startswith(home + os.sep)
+            ):
+                text = (
+                    "H.A.L.O. runs for another person on this PC. Only one can use it at a "
+                    "time. Sign in there and choose Stop & quit, or sign that person out."
+                )
+            elif halo:
                 text = (
                     f"Another copy of H.A.L.O. is running from {os.path.dirname(owner)}. "
                     "Open it from the system tray and use Stop & quit."
@@ -1758,8 +1863,9 @@ class Panel:
             text = "Tailscale Serve · Scan the dock QR on your private network."
         elif self.stable:
             text = (
-                "Choose Set up phone once, then scan this QR. On iPhone, open it in Safari. "
-                "If a phone cannot find the server, clear Stable phone link and press Connect."
+                "Scan this QR, on iPhone with Safari. If the phone warns about the certificate, "
+                "close the page and choose Set up phone. If it finds no server, clear Stable "
+                "phone link and press Connect."
             )
             if not self.network_key:
                 text = (
@@ -1773,7 +1879,10 @@ class Panel:
             if self.moved:
                 text = "The address of this PC changed. " + text
         else:
-            text = "For a phone, select your trusted LAN or VPN address above."
+            text = (
+                "To use your phone, choose your Wi-Fi or Ethernet above and press Connect. "
+                "Until then, H.A.L.O. only answers on this PC."
+            )
         self.advice = text
         self.help.configure(text=text, fg=MUTED)
         if self.ca or self.serve:
@@ -1884,10 +1993,16 @@ class Panel:
         self.asus.close()
         self.tray.stop()
         self.stop()
+        self.ended.set()
         self.root.destroy()
 
+    def end_session(self):
+        """Windows may end this program as soon as this returns, so finish first."""
+        self.root.after(0, self.quit)
+        self.ended.wait(4)
 
-def main(resume_ip=None, adapter=None):
+
+def main(resume_ip=None, adapter=None, tray=False):
     DATA.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         handlers=[
@@ -1910,15 +2025,23 @@ def main(resume_ip=None, adapter=None):
     if not instance.first:
         # Two copies would share pairings and compete for the port.
         root.withdraw()
-        if not instance.show_first():
+        if not tray and not instance.show_first():
             messagebox.showinfo(
                 "H.A.L.O.",
                 "H.A.L.O. is already running as administrator. Open it from the system tray.",
             )
         root.destroy()
         return
+    if tray:
+        root.withdraw()
+    fit_text(root)
+    for kind in ("Tk", "Toplevel"):
+        root.bind_class(kind, "<Configure>", stay_on_screen, add="+")
     try:
-        Panel(root, resume_ip, adapter, instance)
+        panel = Panel(root, resume_ip, adapter, instance)
+        if tray and panel.target == LOCAL and not panel.serve:
+            # No phone can connect yet, so there is something to do in the window.
+            root.deiconify()
         root.mainloop()
     except Exception as exc:
         log.exception("Desktop startup failed")

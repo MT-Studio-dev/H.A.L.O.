@@ -3,12 +3,14 @@
 import ctypes
 import gc
 import json
+import os
 import socket
 import sqlite3
 import threading
 import time
 import weakref
 from pathlib import Path
+from tkinter import font, ttk
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -16,7 +18,7 @@ import psutil
 import pytest
 from cryptography import x509
 
-from agent import VERSION, desktop, host
+from agent import VERSION, desktop, discovery, host
 from agent.discovery import current_address, phone_name
 from agent.host import (
     LOCAL,
@@ -70,7 +72,7 @@ def running(**values):
 @pytest.fixture(autouse=True)
 def firewall(monkeypatch):
     """Never read this PC's real firewall from a panel test."""
-    check = Mock(state="open", public=False)
+    check = Mock(state="open")
     monkeypatch.setattr(desktop, "FirewallCheck", lambda: check)
     return check
 
@@ -582,7 +584,8 @@ def test_panel_names_the_step_that_failed(phone_panel, firewall):
         return panel.help.cget("text"), bool(panel.fixbtn.winfo_manager())
 
     normal = shown()
-    assert "Set up phone once" in normal[0] and "Safari" in normal[0] and not normal[1]
+    assert "choose Set up phone" in normal[0] and "Safari" in normal[0]
+    assert not normal[1]
     assert firewall.poll.call_args.args == (IP, [(6, 8765), (6, 8766), (17, 5353)])
     # Network access
     firewall.state = "missing"
@@ -1094,6 +1097,30 @@ def test_a_click_on_the_windows_message_opens_the_window():
     assert [windows_says(event) for event in (0x405, 0x202)] == [1, 2]
 
 
+def test_the_tray_icon_does_not_stop_windows_from_shutting_down():
+    left = []
+    icon = desktop.Tray("HALO", leave=lambda: left.append(1))
+
+    def windows_says(message, sure=0):
+        return int(icon._message_handlers[message](sure, 0) or 0)
+
+    # Windows asks first. No would keep the PC on.
+    assert windows_says(0x11) == 1 and not left
+    # Another program was in the way, so everything goes on.
+    assert windows_says(0x16) == 0 and not left
+    assert windows_says(0x16, 1) == 0 and left == [1]
+
+
+def test_the_program_ends_in_order_before_windows_ends_it(phone_panel, monkeypatch):
+    root, closed = phone_panel.root, []
+    with monkeypatch.context() as patch:
+        patch.setattr(root, "after", lambda _delay, fn: fn())
+        patch.setattr(root, "destroy", lambda: closed.append(1))
+        phone_panel.end_session()
+    assert closed and phone_panel.ended.is_set()
+    assert phone_panel.server.should_exit is True and not phone_panel.thread.is_alive()
+
+
 def test_connect_remembers_every_confirmed_network(desk):
     folder = desk.store.folder
     remember_connection(folder, *ETH, KEY)
@@ -1184,26 +1211,218 @@ def test_address_link_follows_a_new_address_and_says_so(desk):
 
 
 @pytest.mark.parametrize("state", ["missing", "blocked", "shields"])
-@pytest.mark.parametrize("public", [True, False])
-def test_firewall_help_only_copies_a_command(tk_app, monkeypatch, state, public):
-    opened = []
+def test_firewall_help_leaves_every_change_to_windows_and_the_user(
+    tk_app, monkeypatch, state
+):
+    opened, copied, asked = [], [], []
     monkeypatch.setattr(desktop.os, "startfile", opened.append, raising=False)
     monkeypatch.setattr(desktop, "fix_command", lambda: "example command")
-    copied = []
+    monkeypatch.setattr(desktop, "allow", lambda: asked.append(1))
     monkeypatch.setattr(desktop.FirewallHelp, "clipboard_clear", lambda _s: None)
     monkeypatch.setattr(
         desktop.FirewallHelp, "clipboard_append", lambda _s, text: copied.append(text)
     )
-    window = desktop.FirewallHelp(tk_app, state, public)
+    window = desktop.FirewallHelp(tk_app, state)
     window.withdraw()
+
+    def refuse():
+        raise desktop.pywintypes.error(1223, "ShellExecuteEx", "Cancelled by the user")
+
     try:
+        # Opening the window alone changes and asks nothing.
+        assert not (opened or copied or asked)
         for button in window.buttons:
             button.invoke()
+        if state == "shields":
+            assert opened == ["windowsdefender://network"] and not (copied or asked)
+        else:
+            assert copied == ["example command"] and asked == [1] and not opened
+            monkeypatch.setattr(desktop, "allow", refuse)
+            window.buttons[0].invoke()
+            assert "Nothing was changed" in window.note.cget("text")
     finally:
         window.destroy()
-    assert len(window.buttons) == 1 + public
-    assert copied == ([] if state == "shields" else ["example command"])
-    assert all(link.startswith(("ms-settings:", "windowsdefender:")) for link in opened)
+
+
+def test_the_first_start_suggests_the_way_to_the_router(tmp_path, monkeypatch, tk_app):
+    """The first press on Connect has to work, and still work after a restart."""
+    store = Store(tmp_path)
+    ca = tmp_path / "tls" / "test.local" / "HALO-Root.cer"
+    starts = []
+
+    def create(_store, ip, **_):
+        starts.append(ip)
+        if ip != LOCAL_ONLY[1]:
+            for name in (IP, phone_name(tmp_path)):
+                certificates(tmp_path, name)
+            return running(), "https://test.local:8765", ca
+        return running(), "http://127.0.0.1:8765", None
+
+    monkeypatch.setattr(desktop, "addresses", lambda: dict([LOCAL_ONLY, WLAN, ETH]))
+    monkeypatch.setattr(desktop, "network_keys", lambda: {IP: KEY})
+    monkeypatch.setattr(desktop, "home_adapter", lambda _networks: ETH[0])
+    monkeypatch.setattr(desktop, "Store", lambda: store)
+    monkeypatch.setattr(desktop, "Tray", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(desktop, "create_server", create)
+    monkeypatch.setattr(desktop.messagebox, "askokcancel", lambda *_a, **_k: True)
+    root = desktop.tk.Toplevel(tk_app)
+    root.withdraw()
+    panel = desktop.Panel(root)
+    try:
+        # It is only a suggestion. Nothing is open to the network before Connect.
+        assert starts == [LOCAL_ONLY[1]] and panel.network.get() == ETH[0]
+        assert panel.remember.get() and "press Connect" in panel.help.cget("text")
+        panel.connect()
+        assert starts[-1] == IP and saved_connection(tmp_path) == ETH
+        panel.stop()
+        root.destroy()
+        # Somebody who went back to this PC only is not asked to change that again.
+        remember_connection(tmp_path, *LOCAL_ONLY)
+        root = desktop.tk.Toplevel(tk_app)
+        root.withdraw()
+        panel = desktop.Panel(root)
+        assert panel.network.get() == LOCAL and not panel.remember.get()
+    finally:
+        panel.stop()
+        root.destroy()
+    del panel, root
+    gc.collect()
+
+
+def test_the_way_to_the_router_is_a_cable_or_wifi(monkeypatch):
+    def named(ip, adapter):
+        return SimpleNamespace(
+            canonical_name=ip,
+            i_p_information=SimpleNamespace(
+                network_adapter=SimpleNamespace(network_adapter_id=adapter)
+            ),
+        )
+
+    def suggested(kind, adapter):
+        way = SimpleNamespace(iana_interface_type=kind, network_adapter_id=adapter)
+        windows = SimpleNamespace(
+            get_internet_connection_profile=lambda: SimpleNamespace(
+                network_adapter=way
+            ),
+            get_host_names=lambda: [
+                SimpleNamespace(canonical_name="my-pc", i_p_information=None),
+                named("fe80::1", "cable"),
+                named(ETH[1], "cable"),
+                named("172.17.0.1", "virtual"),
+            ],
+        )
+        monkeypatch.setattr(discovery, "NetworkInformation", windows)
+        return discovery.home_adapter(dict([LOCAL_ONLY, WLAN, ETH]))
+
+    assert suggested(6, "cable") == ETH[0]
+    # The list has no entry for this adapter, for example because it just came up.
+    assert suggested(71, "new") is None
+    # A phone in the same room cannot come in through a VPN.
+    assert suggested(131, "cable") is None
+    monkeypatch.setattr(
+        discovery,
+        "NetworkInformation",
+        SimpleNamespace(get_internet_connection_profile=lambda: None),
+    )
+    assert discovery.home_adapter(dict([LOCAL_ONLY, ETH])) is None
+
+
+def test_closing_the_window_says_once_that_phones_stay_connected(desk):
+    panel = desk.build()
+    panel.hide()
+    assert "Stop & quit" in panel.tray.notify.call_args.args[0]
+    panel.hide()
+    assert panel.tray.notify.call_count == 1
+    # Also after the next start.
+    assert Store(desk.store.folder).cfg["knows_tray"] is True
+
+
+@pytest.mark.parametrize(
+    ("tray", "target", "shown"),
+    [(False, LOCAL, None), (True, ETH[0], False), (True, LOCAL, True)],
+)
+def test_a_start_with_windows_stays_in_the_tray(
+    tmp_path, monkeypatch, tray, target, shown
+):
+    root = Mock()
+    monkeypatch.setattr(desktop, "DATA", tmp_path)
+    monkeypatch.setattr(desktop, "RotatingFileHandler", Mock())
+    monkeypatch.setattr(desktop.logging, "basicConfig", Mock())
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    monkeypatch.setattr(desktop, "ctypes", Mock())
+    monkeypatch.setattr(desktop, "Instance", lambda _folder: Mock(first=True))
+    monkeypatch.setattr(desktop, "fit_text", Mock())
+    monkeypatch.setattr(
+        desktop, "Panel", lambda *_a: SimpleNamespace(target=target, serve=None)
+    )
+    monkeypatch.setattr(desktop.tk, "Tk", lambda: root)
+    desktop.main(tray=tray)
+    assert root.mainloop.called and root.withdraw.called is tray
+    if tray:
+        # As long as no phone can connect, there is something to do in the window.
+        assert root.deiconify.called is shown
+
+
+@pytest.mark.parametrize(
+    ("percent", "height"), [(100, 768), (125, 1080), (150, 1080), (200, 1440)]
+)
+def test_the_window_fits_above_the_taskbar(
+    desk, tk_app, firewall, monkeypatch, percent, height
+):
+    room = height - 48 * percent // 100
+    monkeypatch.setattr(desktop, "work_area", lambda _window: (0, 0, 1366, room))
+    before, scale = tk_app.tk.call("tk", "scaling"), 4 / 3 * percent / 100
+    tk_app.tk.call("tk", "scaling", scale)
+    try:
+        desktop.fit_text(tk_app)
+        remember_connection(desk.store.folder, *ETH, KEY)
+        panel = desk.build()
+
+        def fits():
+            panel.tick()
+            panel.root.update_idletasks()
+            assert not panel.tick_error
+            return panel.root.winfo_reqheight() + 29 * scale <= room
+
+        # The longest hint, and the one with a button.
+        panel.phone_reached = time.monotonic()
+        assert fits() and "clear Stable phone link" in panel.help.cget("text")
+        firewall.state = "blocked"
+        assert fits() and panel.fixbtn.winfo_manager()
+    finally:
+        tk_app.tk.call("tk", "scaling", before)
+
+
+def test_rows_of_lists_are_as_high_as_their_text(tk_app):
+    text = font.nametofont("TkDefaultFont", tk_app)
+    size, scale = text.cget("size"), tk_app.tk.call("tk", "scaling")
+    text.configure(size=-24)  # What Windows sets at 200 %.
+    try:
+        desktop.fit_text(tk_app)
+        row = ttk.Style(tk_app).lookup("Treeview", "rowheight")
+        assert int(str(row)) > text.metrics("linespace") > 20
+    finally:
+        text.configure(size=size)
+        tk_app.tk.call("tk", "scaling", scale)
+
+
+def test_a_window_that_grows_stays_above_the_taskbar(monkeypatch):
+    monkeypatch.setattr(desktop, "work_area", lambda _window: (0, 0, 1920, 1000))
+    moves = []
+
+    def sized(height, top):
+        # Windows reports the inside of the window. The title bar is 40 pixels high.
+        window.winfo_y, window.winfo_rooty = lambda: top, lambda: top + 40
+        desktop.stay_on_screen(SimpleNamespace(widget=window, height=height))
+        return moves[-1:]
+
+    window = SimpleNamespace(geometry=moves.append, winfo_x=lambda: 200)
+    assert sized(800, 100) == []
+    assert sized(900, 100) == ["+200+48"]
+    # The user may move it wherever they like.
+    assert sized(900, 300) == ["+200+48"] and len(moves) == 1
+    # The title bar never leaves the screen.
+    assert sized(1200, 100) == ["+200+0"]
 
 
 def test_port_conflict_names_the_other_program(phone_panel, monkeypatch):
@@ -1213,6 +1432,11 @@ def test_port_conflict_names_the_other_program(phone_panel, monkeypatch):
         (r"D:\\Old\\HALO\\HALO.exe", r"running from D:\\Old\\HALO"),
         (r"C:\\Tools\\other.exe", "other.exe is using it"),
         (None, "Check the tray"),
+        (os.path.expanduser(r"~\\HALO.exe"), "Another copy of H.A.L.O."),
+        (
+            os.path.dirname(os.path.expanduser("~")) + r"\\Somebody\\HALO.exe",
+            "for another person on this PC",
+        ),
     ):
         monkeypatch.setattr(desktop, "port_owner", lambda _ip, path=path: path)
         panel.stopped()
@@ -1236,6 +1460,14 @@ def test_second_launch_opens_the_running_window(phone_panel):
     phone_panel.instance.requested = lambda: True
     phone_panel.tick()
     phone_panel.show.assert_called_once()
+
+
+def test_an_installer_ends_the_running_program(phone_panel):
+    phone_panel.show, phone_panel.quit = Mock(), Mock()
+    phone_panel.instance.requested = lambda: "quit"
+    phone_panel.tick()
+    phone_panel.quit.assert_called_once()
+    assert not phone_panel.show.called
 
 
 def test_virtual_machine_adapters_are_listed_last(monkeypatch):

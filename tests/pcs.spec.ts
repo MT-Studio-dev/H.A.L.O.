@@ -77,6 +77,26 @@ test('one dock shows how all PCs are doing', async ({ page }, testInfo) => {
   await expect(pc('Render box')).toContainText('104', { timeout: 14000 })
 })
 
+test('the row of this PC names the same temperature as the alert', async ({ page }) => {
+  let [cpuTemp, gpuTemp] = [70, 86]
+  await page.routeWebSocket('**/api/v1/live', (ws) => {
+    ws.connectToServer().onMessage((text) =>
+      ws.send(JSON.stringify({ ...JSON.parse(text as string), cpuTemp, gpuTemp })),
+    )
+  })
+  await pair(page)
+  await by(page, 'Switch profile').click()
+  await page.locator('.option').filter({ hasText: 'All your PCs' }).click()
+  const row = page.getByRole('region', { name: 'Studio PC', exact: true })
+  const alert = page.getByRole('button', { name: /Check temperatures/ })
+  await expect(alert).toContainText('86 °C')
+  await expect(row).toContainText('Temp86°C')
+  // The graphics chip was too hot and is still close to the limit. The processor never was.
+  ;[cpuTemp, gpuTemp] = [84, 83]
+  await expect(alert).toContainText('83 °C', { timeout: 6000 })
+  await expect(row).toContainText('Temp83°C')
+})
+
 test('with a single PC the profile stays out of the way', async ({ page }) => {
   await page.routeWebSocket('**/api/v1/live', (ws) => {
     const server = ws.connectToServer()
@@ -91,6 +111,9 @@ test('with a single PC the profile stays out of the way', async ({ page }) => {
   await by(page, 'Switch profile').click()
   await expect(options).toHaveCount(5)
   await expect(options.filter({ hasText: 'All your PCs' })).toHaveCount(0)
+  // The page stores the answer of the PC first. It must not overwrite the next step.
+  const stored = () => page.evaluate(() => localStorage.getItem('halo-settings'))
+  await expect.poll(stored).toContain('"kept":true')
   // Whoever removes the last PC still finds the way out, and what to do.
   await page.evaluate(() => {
     const saved = JSON.parse(localStorage.getItem('halo-settings')!)

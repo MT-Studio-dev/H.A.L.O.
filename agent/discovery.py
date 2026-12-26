@@ -50,6 +50,26 @@ def network_keys():
     return result
 
 
+def home_adapter(available):
+    """The entry of the list through which this PC reaches the router, or None."""
+    try:
+        online = NetworkInformation.get_internet_connection_profile()
+        way = online.network_adapter if online else None
+        # A cable or Wi-Fi. A phone in the same room cannot come in through a VPN.
+        if not way or way.iana_interface_type not in (6, 71):
+            return None
+        for host in NetworkInformation.get_host_names():
+            info = host.i_p_information
+            adapter = info.network_adapter if info else None
+            if adapter and adapter.network_adapter_id == way.network_adapter_id:
+                for label, ip in available.items():
+                    if ip == host.canonical_name:
+                        return label
+    except (OSError, RuntimeError):
+        log.warning("Windows does not say which adapter leads to the router")
+    return None
+
+
 def current_address(label, ip, key, available, keys):
     """Prefer the existing address. Only follow one unambiguous replacement."""
     if not key:

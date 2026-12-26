@@ -32,7 +32,16 @@ def prepare(folder):
     path = folder / "config.json"
     if not path.exists():
         path.write_bytes((ROOT / "config.example.json").read_bytes())
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(settings, dict):
+            raise TypeError("no settings in it")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"The settings in {path} are damaged ({exc}). Repair the file, or give it another "
+            "name and start again with new settings. Your phones stay paired."
+        ) from exc
+    return settings
 
 
 def digest(token):

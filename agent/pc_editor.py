@@ -54,7 +54,7 @@ class PcEditor(tk.Toplevel):
                 bg=bg,
                 fg=color,
                 font=(font, size),
-                wraplength=430,
+                wraplength="323p",  # Points grow with the text. 430 pixels at 100 %.
                 justify="left",
                 anchor="w",
             )

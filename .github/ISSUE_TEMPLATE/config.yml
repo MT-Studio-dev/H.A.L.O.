@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: The phone does not connect
+    url: https://github.com/MT-Studio-dev/H.A.L.O./blob/main/docs/CONNECTION.md#if-the-phone-does-not-connect
+    about: Most connection problems have a known cause. Match what your phone shows.
+  - name: Report a security problem
+    url: https://github.com/MT-Studio-dev/H.A.L.O./blob/main/SECURITY.md#report-a-security-problem
+    about: Please write an email instead of a public issue.

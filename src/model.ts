@@ -69,10 +69,10 @@ export const units: Record<Metric, string> = {
 }
 export const sensorHelp: Partial<Record<Metric, string>> = {
   cpuTemp:
-    'Check Sensors on Windows. Use NVIDIA FrameView or a hardware monitor that reports CPU package or core temperatures.',
+    'Windows does not report it. Start the free LibreHardwareMonitor on the PC and choose Options → Remote Web Server → Run in its window.',
   fanRpm:
     'No fan reports RPM. Check your hardware monitor on the PC. A fan percentage cannot be converted to RPM.',
-  fps: 'Start a game and select its process in Sensors on Windows, or choose a live PresentMon CSV or FPS JSON file.',
+  fps: 'Windows does not report it. Open Sensors on the PC to choose where the frame rate comes from, then start a game.',
   gpuPower: 'This GPU or driver is not reporting power draw.',
   battery: 'The PC has no battery reading available.',
   gpuTemp: 'GPU temperature requires driver or hardware monitor support.',
@@ -80,11 +80,12 @@ export const sensorHelp: Partial<Record<Metric, string>> = {
 }
 export const sensorGroups = [measures.slice(0, 9), measures.slice(9)]
 export type Layout = { id: Metric; wide: boolean }[]
-export const defaultLayout = (p: Profile): Layout =>
-  (p === 'Gaming' ? ['gpu', 'gpuTemp', 'cpu', 'fps'] : ['cpu', 'ram', 'gpu', 'disk']).map((id) => ({
-    id: id as Metric,
-    wide: false,
-  }))
+/** Most PCs cannot tell the frame rate, and a tile that stays empty helps nobody. */
+export const defaultLayout = (p: Profile, fps?: boolean): Layout =>
+  (p === 'Gaming'
+    ? ['gpu', 'gpuTemp', 'cpu', fps ? 'fps' : 'ram']
+    : ['cpu', 'ram', 'gpu', 'disk']
+  ).map((id) => ({ id: id as Metric, wide: false }))
 export type Macro = {
   name: string
   steps: { key: string; value: string | boolean | number | null }[]
@@ -136,8 +137,10 @@ export const defaults: Settings = {
   wallpaper: '',
   profile: 'Overview',
   layouts: {},
-  hour24: false,
-  awake: false,
+  // The way most people in the region of this phone read a clock.
+  hour24: !new Intl.DateTimeFormat([], { hour: 'numeric' }).resolvedOptions().hour12,
+  // A dock whose screen goes dark after half a minute is no dock. The screen of a PC may.
+  awake: matchMedia('(pointer: coarse)').matches,
   idle: 0,
   shift: true,
   motion: true,
@@ -155,6 +158,7 @@ export const defaults: Settings = {
 }
 export type Info = {
   version?: string
+  fps?: boolean
   weatherPlace?: Place | null
   device: { id: string; name: string; grants: string[]; expires?: number }
   links?: string[]
@@ -334,6 +338,7 @@ export function useLive(interval: number) {
   delay.current = interval
   const fresh = useRef(0)
   const touched = useRef(false)
+  const running = useRef('')
   // iOS can leave a Home Screen app marked as hidden after the phone was unlocked.
   // Focus or a tap shows that somebody is looking at it.
   const away = () => document.hidden && !document.hasFocus() && !touched.current
@@ -375,6 +380,10 @@ export function useLive(interval: number) {
         const result = await request<Info>('/status', undefined, undefined, attempt.signal)
         unpaired = false
         if (disposed || away()) return
+        // The PC was updated while the dock was open. An app on the Home Screen has no button
+        // to load its new page.
+        if (running.current && running.current !== result.version) return location.reload()
+        running.current = result.version || ''
         setInfo(result)
         try {
           if (result.links?.length) localStorage.setItem('halo-links', JSON.stringify(result.links))
@@ -409,6 +418,11 @@ export function useLive(interval: number) {
             setStatus('connecting')
             restart((previous) => previous + 1)
             return
+          }
+          if (d.fps != null && !result.fps) {
+            // Somebody has just chosen a file with the frame rate on the PC.
+            result.fps = true
+            setInfo({ ...result })
           }
           received = Date.now()
           fresh.current = received

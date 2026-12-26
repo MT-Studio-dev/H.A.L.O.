@@ -2,8 +2,12 @@ name: Checks
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
 
+# Jobs can only read. The last one is the exception, and it runs for version tags only. A pull
+# request from a fork never gets more than read access, whatever its copy of this file asks for.
 permissions:
   contents: read
 
@@ -11,17 +15,52 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 
-# Windows cannot open a folder whose name ends in a dot, and the runner names its default
-# folder after this repository. Use a separate folder, and fetch the code without
-# actions/checkout, which only works inside the default one.
-defaults:
-  run:
-    working-directory: 'C:\halo'
-
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version, and test each commit once
+        id: plan
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          run=true notes=
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # Find a forgotten version number now, not after fifteen minutes of tests.
+            version=${GITHUB_REF_NAME#v}
+            [ "$(jq -r .version package.json)" = "$version" ] || stop "package.json is not at $version"
+            grep -qxF "VERSION = \"$version\"" agent/__init__.py || stop "agent/__init__.py is not at $version"
+            # A test version like 0.4.0-dev.1 shows the notes of the version it leads to.
+            notes=docs/releases/v${version%%-*}.md
+            case "$version" in
+              *-*) [ -s "$notes" ] || notes= ;;
+              *)
+                [ -s "$notes" ] || stop "$notes is missing"
+                grep -qF "/v$version/HALO-Setup-$version.exe" README.md || stop "README.md does not link to $version"
+                ;;
+            esac
+          elif [ "$GITHUB_EVENT_NAME" = push ] && git ls-remote --tags origin 'v*' | grep -q "^$GITHUB_SHA"; then
+            # A version arrives as a commit and its tag. The run of the tag tests it.
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
+    # Windows cannot open a folder whose name ends in a dot, and the runner names its default
+    # folder after this repository. Use a separate folder, and fetch the code without
+    # actions/checkout, which only works inside the default one. Linux has no such rule.
+    defaults:
+      run:
+        working-directory: 'C:\halo'
     steps:
       - name: Fetch the code
         working-directory: 'C:\'
@@ -51,9 +90,13 @@ jobs:
       - run: npm test
 
   package:
-    needs: test
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: 'C:\halo'
     steps:
       - name: Fetch the code
         working-directory: 'C:\'
@@ -75,16 +118,73 @@ jobs:
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - run: npm ci
       - run: npm run build
-      - run: ./tools/package.ps1 -OutputDir release
-      - run: ./tools/verify-release.ps1 -OutputDir release
+      - run: ./tools/package.ps1
+      - run: ./tools/verify-release.ps1
+      # Inno Setup comes with the runner.
+      - run: ./tools/installer/build.ps1
       # This runner is a clean Windows PC, so use the real Start menu and profile here.
-      - name: Install, update and uninstall
+      - name: Install, update and remove H.A.L.O.
+        run: ./tools/installer/test.ps1
+      - name: Keep logs and pictures of the installer
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-logs
+          path: C:/halo/installer-logs
+          overwrite: true
+          retention-days: 14
+      # Not for pull requests: nobody should find a stranger's build under this name.
+      - name: Keep the tested installer
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: HALO-Setup
+          path: |
+            C:/halo/release/HALO-Setup-*
+            C:/halo/release/THIRD-PARTY-NOTICES.txt
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+
+  # Prepares the release page of a version tag. Nobody sees the draft until you publish it.
+  draft:
+    needs: [plan, test, package]
+    if: needs.plan.outputs.notes != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the draft
+      id-token: write # let Sigstore confirm which workflow this is
+      attestations: write # store that confirmation
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NOTES: ${{ needs.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: HALO-Setup
+          path: release
+      - name: Compare the installer with its checksum
+        working-directory: release
+        run: sha256sum --check --strict HALO-Setup-*.sha256
+      - uses: actions/attest@v4
+        with:
+          subject-path: release/HALO-Setup-*.exe
+      - name: Draft the release
         run: |
-          $exe = "$env:LOCALAPPDATA\Programs\MT Studio\HALO\HALO.exe"
-          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'H.A.L.O. by MT Studio.lnk'
-          foreach ($round in 'install', 'update') {
-            'n' | cmd.exe /d /c release\Install.cmd
-            if ($LASTEXITCODE -or !(Test-Path $exe) -or !(Test-Path $menu)) { throw "$round failed" }
-          }
-          cmd.exe /d /c release\Uninstall.cmd
-          if ($LASTEXITCODE -or (Test-Path $exe) -or (Test-Path $menu)) { throw 'uninstall failed' }
+          stop() { echo "::error::$1"; exit 1; }
+          tag=$GITHUB_REF_NAME
+          # A draft from an earlier attempt can go. A published release must stay as it is.
+          case "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" in
+            true) gh release delete "$tag" --yes ;;
+            false) stop "$tag is already published" ;;
+          esac
+          kind=()
+          case "$tag" in *-*) kind=(--prerelease) ;; esac
+          page=$(gh release create "$tag" release/* --draft --verify-tag "${kind[@]}" \
+            --title "H.A.L.O. ${tag#v}" --notes-file "$NOTES")
+          # Fetch it back: this is what people will download.
+          gh release download "$tag" --dir stored
+          (cd stored && sha256sum --check --strict HALO-Setup-*.sha256)
+          echo "[H.A.L.O. ${tag#v}]($page) is ready as a draft. Read it, then publish it." >> "$GITHUB_STEP_SUMMARY"

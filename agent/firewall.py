@@ -1,18 +1,25 @@
-"""Read Windows Firewall to explain an unreachable dock. Never changes a rule."""
+"""Read Windows Firewall to explain an unreachable dock. The user can allow this program."""
 
 import logging
 import ntpath
 import os
 import re
-import sys
+import subprocess
 import threading
 import time
 import uuid
 from ctypes import HRESULT, POINTER, c_int
+from pathlib import Path
 
+import psutil
+import win32api
 from comtypes import COMMETHOD, GUID, COMError, IUnknown
+from win32com.shell import shell
 
 from .discovery import network_keys
+
+# In a virtual environment, sys.executable only starts the program that receives the data.
+PROGRAM = psutil.Process().exe()
 
 log = logging.getLogger(__name__)
 TCP, UDP, ANY = 6, 17, 256
@@ -120,8 +127,8 @@ def verdict(rules, active, program, needed):
     return "open" if allowed >= set(needed) else "missing"
 
 
-def inspect(ip, needed, program=sys.executable):
-    """Return the state and whether Windows treats this network as public."""
+def inspect(ip, needed, program=PROGRAM):
+    """What Windows Firewall does with a phone that wants to reach this address."""
     from win32com.client import dynamic
 
     policy = dynamic.Dispatch("HNetCfg.FwPolicy2")
@@ -132,17 +139,20 @@ def inspect(ip, needed, program=sys.executable):
             active = profile(key.split(":")[1])
         except (COMError, OSError, KeyError, ValueError):
             log.debug("Network category unavailable", exc_info=True)
-    public = active == PUBLIC
     on = [n for n in (1, PRIVATE, PUBLIC) if active & n and policy.FirewallEnabled(n)]
     if not on:
-        return "open", public
+        return "open"
     if any(policy.BlockAllInboundTraffic(n) for n in on):
-        return "shields", public
-    return verdict(policy.Rules, sum(on), program, needed), public
+        return "shields"
+    return verdict(policy.Rules, sum(on), program, needed)
 
 
-def fix_command(program=sys.executable):
-    """For the user to review and run. Private networks and the local subnet only."""
+def fix_command(program=PROGRAM):
+    """Allow one program, and only for devices in the same local network.
+
+    The kind of network does not matter. Windows 11 calls every new network Public, also the
+    one at home, and H.A.L.O. only listens on networks that the user confirmed.
+    """
     # PowerShell also reads typographic single quotes as quotes.
     path = re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", program)
     return (
@@ -150,7 +160,21 @@ def fix_command(program=sys.executable):
         "Get-NetFirewallApplicationFilter | Where-Object Program -eq $halo | "
         "Get-NetFirewallRule | Where-Object Direction -eq Inbound | Remove-NetFirewallRule; "
         "New-NetFirewallRule -DisplayName 'H.A.L.O.' -Direction Inbound -Action Allow "
-        "-Program $halo -Profile Private -RemoteAddress LocalSubnet"
+        "-Program $halo -Profile Any -RemoteAddress LocalSubnet"
+    )
+
+
+def allow(program=PROGRAM):
+    """Run that command once as administrator. Windows asks the user first."""
+    tool = Path(win32api.GetSystemDirectory()) / "WindowsPowerShell/v1.0/powershell.exe"
+    # Otherwise PowerShell first looks for its modules in Documents, where every program can write.
+    own = "$env:PSModulePath = $PSHOME + '\\Modules'; "
+    words = ["-NoProfile", "-NonInteractive", "-Command", own + fix_command(program)]
+    shell.ShellExecuteEx(
+        lpVerb="runas",
+        lpFile=str(tool),
+        lpParameters=subprocess.list2cmdline(words),
+        nShow=0,
     )
 
 
@@ -158,7 +182,7 @@ class FirewallCheck:
     """Repeat the check away from the UI thread, so a fix shows up on its own."""
 
     def __init__(self):
-        self.state, self.public = None, False
+        self.state = None
         self.worker = None
         self.target = None
         self.due = 0
@@ -178,14 +202,14 @@ class FirewallCheck:
 
         pythoncom.CoInitialize()
         try:
-            state, public = inspect(ip, needed)
+            state = inspect(ip, needed)
         except Exception:
             # Diagnosis is optional. Never let it affect the connection itself.
             log.debug("Firewall check unavailable", exc_info=True)
-            state, public = None, False
+            state = None
         finally:
             pythoncom.CoUninitialize()
         if (ip, needed) == self.target:
-            self.state, self.public = state, public
+            self.state = state
             if state in ("open", None):
                 self.due = time.monotonic() + RELAXED

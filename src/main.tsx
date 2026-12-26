@@ -79,6 +79,13 @@ function Pair({ refresh, offline }: { refresh: () => void; offline: boolean }) {
       <section>
         <Logo />
         <h1>{offline ? 'PC offline' : 'Pair your display'}</h1>
+        {!offline && (navigator as { standalone?: boolean }).standalone === false && (
+          <p>
+            First tap Share → Add to Home Screen and open H.A.L.O. from there. Since iOS 26, Share
+            is behind the button next to the address. The icon has its own pairing and fills the
+            whole screen.
+          </p>
+        )}
         <p>
           {offline
             ? location.hostname.endsWith('.ts.net')
@@ -257,7 +264,7 @@ function App() {
       s.automatic && (s.from < s.to ? slot >= s.from && slot < s.to : slot >= s.from || slot < s.to)
   const theme = night ? s.night : s.theme
   const layoutKey = s.profile + (land ? 'Landscape' : 'Portrait')
-  const layout = s.layouts[layoutKey] || defaultLayout(s.profile)
+  const layout = s.layouts[layoutKey] || defaultLayout(s.profile, info?.fps)
   const style = {
     ...(s.accent && !night ? { '--accent': s.accent } : {}),
     ...(s.wallpaper ? { '--photo': 'url(' + s.wallpaper + ')' } : {}),
@@ -368,9 +375,11 @@ function App() {
       return
     }
     let lock: WakeLockSentinel | undefined,
+      asking = false,
       stopped = false
     async function acquire() {
-      if (document.hidden || (lock && !lock.released)) return
+      if (document.hidden || asking || (lock && !lock.released)) return
+      asking = true
       try {
         const next = await navigator.wakeLock.request('screen')
         if (stopped) {
@@ -384,13 +393,18 @@ function App() {
         })
       } catch {
         setWake('System declined wake lock. Check battery settings.')
+      } finally {
+        asking = false
       }
     }
     acquire()
+    // Safari only grants it during a tap, so the first one on the page brings it.
+    document.addEventListener('click', acquire)
     document.addEventListener('visibilitychange', acquire)
     return () => {
       stopped = true
       lock?.release()
+      document.removeEventListener('click', acquire)
       document.removeEventListener('visibilitychange', acquire)
     }
   }, [s.awake])

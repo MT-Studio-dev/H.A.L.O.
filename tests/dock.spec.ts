@@ -203,7 +203,7 @@ test('desk layout respects iPhone safe areas, sensor cards and power expiry', as
   await page.goto('/')
   await page.getByLabel('One-time code').fill('12345678')
   await by('Pair display').click()
-  await expect(by('Weather forecast')).toContainText('20°', { timeout: 12000 })
+  await expect(by('Weather forecast')).toContainText('26°', { timeout: 12000 })
   await page.evaluate(() => document.fonts.ready)
   const checkFit = async (w: number, h: number) => {
     await page.setViewportSize({ width: w, height: h })
@@ -246,7 +246,7 @@ test('desk layout respects iPhone safe areas, sensor cards and power expiry', as
   await expect(by('CPU temp')).toContainText('61')
   await expect(page.getByText('NVIDIA FrameView', { exact: true }).first()).toBeVisible()
   await by('FPS').click()
-  await expect(page.locator('.sensorHelp')).toContainText('PresentMon')
+  await expect(page.locator('.sensorHelp')).toContainText('Open Sensors on the PC')
   await by('Settings').click()
   await by('Edit portrait widgets').click()
   await by('Hide').first().click()

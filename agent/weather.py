@@ -91,7 +91,12 @@ def shape(data, air):
 
 
 async def fetch(location):
-    params = {"latitude": location.lat, "longitude": location.lon, "timezone": "auto"}
+    # About a kilometer. Open-Meteo does not need to know the house.
+    params = {
+        "latitude": round(location.lat, 2),
+        "longitude": round(location.lon, 2),
+        "timezone": "auto",
+    }
     async with httpx.AsyncClient(timeout=4.5, trust_env=False) as http:
 
         async def air_quality():

@@ -104,7 +104,7 @@ class Look(Strict):
     awake: bool
     idle: int
     shift: bool
-    # The saved page of an older version does not send it yet.
+    # The open page of an older version does not send it, and then it is not saved either.
     motion: bool = True
     refresh: int
     alert: int
@@ -426,6 +426,8 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
             "home": [],
             "mqtt": [],
             "obs": False,
+            # Whether this PC has anything that could tell the frame rate of a game.
+            "fps": live.frameview.available or bool(cfg.get("fps_file")),
         }
         if "control" in device["grants"]:
             result.update(apps=list(live.apps), outputs=safe(windows.outputs, {}))
@@ -510,7 +512,7 @@ def make_app(store, origin, live=None, also=(), elsewhere=()):
         # Another phone could copy these and has more rights. Leave them out instead of
         # emptying them, so that copying this look does not wipe the ones of that phone.
         hidden = None if "control" in device["grants"] else {"macros", "shortcuts"}
-        text = look.model_dump_json(by_alias=True, exclude=hidden)
+        text = look.model_dump_json(by_alias=True, exclude=hidden, exclude_unset=True)
         store.save_look(device, text)
         return {"ok": True}
 

@@ -69,6 +69,23 @@ test('the saved app opens while the PC accepts connections but never answers', a
   }
 })
 
+test('the browser cannot bring back the page of an older version', async ({ page }) => {
+  const pc = await sleepyPC()
+  try {
+    await page.goto(pc.url)
+    await expect(page.locator('.brand')).toBeVisible()
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    pc.updated = true
+    // Chrome asks like this when it brings back an app that Android had closed.
+    const page2 = await page.evaluate(async () =>
+      (await fetch('/', { cache: 'force-cache' })).text(),
+    )
+    expect(page2).toContain('-updated.js')
+  } finally {
+    pc.close()
+  }
+})
+
 test('the saved app survives an update that arrives while the PC wakes up', async ({
   page,
   context,

@@ -10,6 +10,8 @@ import psutil
 import pynvml as nv
 import win32pdh
 
+from .graphics import Graphics
+
 log = logging.getLogger(__name__)
 
 
@@ -133,7 +135,8 @@ class Monitor:
     def __init__(self, cfg):
         self.host = cfg.get("name") or socket.gethostname()
         self.last = counters()
-        self.clock = None
+        self.clock = self.graphics = None
+        self.nvidia = True
         self.cfg = cfg
         self.slow = {"drives": [], "processes": []}
         self.running_sensors = frozenset()
@@ -144,6 +147,8 @@ class Monitor:
         # Opening this counter can take half a second, which no reading should wait for. Windows
         # may also refuse it for a moment, so the next scan tries again.
         self.clock = self.clock or safe(CpuClock)
+        if not self.nvidia:
+            self.graphics = self.graphics or safe(Graphics)
         processes = []
         current = {}
         providers = set()
@@ -214,7 +219,10 @@ class Monitor:
             write=write,
             **slow,
         )
-        result.update(safe(read_gpu, {}))
+        gpu = safe(read_gpu)
+        self.nvidia = gpu is not None
+        # AMD and Intel graphics, from what Windows itself knows about them.
+        result.update(gpu or safe(lambda: self.graphics.read(), {}))
         if result.get("vramTotal") and result.get("vram") is not None:
             result["vramLoad"] = round(100 * result["vram"] / result["vramTotal"], 1)
         battery = safe(psutil.sensors_battery)

@@ -18,6 +18,7 @@ from win32com.shell import shell, shellcon
 # The first word is a heartbeat from the agent. The reader stops if it goes away.
 READER = r"""
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = $PSHOME + '\Modules' # Not from Documents, where every program can write.
 $map = [System.IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting('MAP_NAME')
 $view = $map.CreateViewAccessor()
 try {
